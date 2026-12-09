@@ -1,0 +1,102 @@
+{
+	"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+	"type": "AdaptiveCard",
+	"version": "1.4",
+	"body": [
+		{
+			"type": "TextBlock",
+			"text": "New Leave Approval Request",
+			"weight": "Bolder",
+			"size": "Medium",
+			"color": "Accent"
+		},
+		{
+			"type": "TextBlock",
+			"text": "Leave Application: @{triggerBody()?['leave_application']}",
+			"isSubtle": true,
+			"spacing": "None"
+		},
+		{
+			"type": "FactSet",
+			"separator": true,
+			"facts": [
+				{
+					"title": "Employee:",
+					"value": "@{triggerBody()?['employee_name']} (@{triggerBody()?['employee']})"
+				},
+				{
+					"title": "Department:",
+					"value": "@{triggerBody()?['department']}"
+				},
+				{
+					"title": "Leave Type:",
+					"value": "@{triggerBody()?['leave_type']}"
+				},
+				{
+					"title": "From Date:",
+					"value": "@{triggerBody()?['from_date_formatted']}"
+				},
+				{
+					"title": "To Date:",
+					"value": "@{triggerBody()?['to_date_formatted']}"
+				},
+				{
+					"title": "Total Days:",
+					"value": "@{triggerBody()?['total_leave_days']}"
+				},
+				{
+					"title": "Leave Balance:",
+					"value": "@{triggerBody()?['leave_balance']}"
+				},
+				{
+					"title": "Reason:",
+					"value": "@{triggerBody()?['reason']}"
+				}
+			]
+		}
+	],
+	"actions": [
+		{
+			"type": "Action.Submit",
+			"title": "Approve",
+			"style": "positive",
+			"data": {
+				"action": "Approve",
+				"leave_application": "@{triggerBody()?['leave_application']}"
+			}
+		},
+		{
+			"type": "Action.ShowCard",
+			"title": "Reject",
+			"style": "destructive",
+			"card": {
+				"type": "AdaptiveCard",
+				"body": [
+					{
+						"type": "Input.Text",
+						"id": "rejection_reason",
+						"label": "Rejection Reason",
+						"placeholder": "Enter reason for rejecting this leave request...",
+						"isMultiline": true
+					}
+				],
+				"actions": [
+					{
+						"type": "Action.Submit",
+						"title": "Confirm Reject",
+						"style": "destructive",
+						"data": {
+							"action": "Reject",
+							"leave_application": "@{triggerBody()?['leave_application']}"
+						}
+					}
+				]
+			}
+		},
+		{
+			"type": "Action.OpenUrl",
+			"title": "Open in ERPNext",
+			"url": "@{triggerBody()?['leave_application_url']}"
+		}
+	]
+}

@@ -1,0 +1,120 @@
+{
+ "actions": [],
+ "creation": "2026-12-09 10:50:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "section_power_automate",
+  "approver_webhook_url",
+  "employee_webhook_url",
+  "send_employee_status_notification",
+  "request_timeout_seconds",
+  "section_security",
+  "callback_secret",
+  "require_callback_secret",
+  "require_rejection_reason",
+  "section_links",
+  "erpnext_base_url"
+ ],
+ "fields": [
+  {
+   "default": "0",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enable Teams Integration"
+  },
+  {
+   "fieldname": "section_power_automate",
+   "fieldtype": "Section Break",
+   "label": "Power Automate Webhooks"
+  },
+  {
+   "description": "Power Automate HTTP trigger URL for sending Leave Approval Adaptive Cards to the Leave Approver.",
+   "fieldname": "approver_webhook_url",
+   "fieldtype": "Data",
+   "length": 500,
+   "label": "Approver Notification Webhook URL"
+  },
+  {
+   "description": "Optional Power Automate HTTP trigger URL for notifying the Employee when a Leave Application is Approved or Rejected.",
+   "fieldname": "employee_webhook_url",
+   "fieldtype": "Data",
+   "length": 500,
+   "label": "Employee Status Webhook URL"
+  },
+  {
+   "default": "1",
+   "fieldname": "send_employee_status_notification",
+   "fieldtype": "Check",
+   "label": "Notify Employee on Approval / Rejection"
+  },
+  {
+   "default": "15",
+   "fieldname": "request_timeout_seconds",
+   "fieldtype": "Int",
+   "label": "HTTP Request Timeout (Seconds)"
+  },
+  {
+   "fieldname": "section_security",
+   "fieldtype": "Section Break",
+   "label": "Callback Security & Validation"
+  },
+  {
+   "description": "Shared secret expected from Power Automate in the X-Teams-Webhook-Secret header when calling ERPNext approval/rejection APIs.",
+   "fieldname": "callback_secret",
+   "fieldtype": "Password",
+   "label": "Webhook Callback Secret"
+  },
+  {
+   "default": "1",
+   "fieldname": "require_callback_secret",
+   "fieldtype": "Check",
+   "label": "Require Callback Secret"
+  },
+  {
+   "default": "0",
+   "fieldname": "require_rejection_reason",
+   "fieldtype": "Check",
+   "label": "Require Rejection Reason"
+  },
+  {
+   "fieldname": "section_links",
+   "fieldtype": "Section Break",
+   "label": "ERPNext Links"
+  },
+  {
+   "description": "Optional public ERPNext URL used in Teams card links (defaults to site URL if left blank).",
+   "fieldname": "erpnext_base_url",
+   "fieldtype": "Data",
+   "length": 255,
+   "label": "ERPNext Public Base URL"
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-09 10:50:00.000000",
+ "modified_by": "Administrator",
+ "module": "Team integration",
+ "name": "Teams Integration Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "role": "System Manager",
+   "write": 1
+  },
+  {
+   "create": 1,
+   "read": 1,
+   "role": "HR Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

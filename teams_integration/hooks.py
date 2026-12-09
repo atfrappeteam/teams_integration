@@ -5,3 +5,15 @@ app_description = "Team Integration"
 app_email = "info@assimilatetechnologies.com"
 app_license = "mit"
 
+required_apps = ["hrms"]
+
+after_install = "teams_integration.setup.after_install"
+after_migrate = "teams_integration.setup.after_migrate"
+before_uninstall = "teams_integration.setup.before_uninstall"
+
+doc_events = {
+	"Leave Application": {
+		"on_update": "teams_integration.integrations.teams_notification.on_leave_application_update",
+		"on_submit": "teams_integration.integrations.teams_notification.on_leave_application_submit",
+	}
+}

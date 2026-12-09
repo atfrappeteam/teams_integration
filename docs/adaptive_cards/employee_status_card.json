@@ -1,0 +1,65 @@
+{
+	"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+	"type": "AdaptiveCard",
+	"version": "1.4",
+	"body": [
+		{
+			"type": "TextBlock",
+			"text": "Leave Application @{triggerBody()?['status']}",
+			"weight": "Bolder",
+			"size": "Medium",
+			"color": "@{if(equals(triggerBody()?['status'], 'Approved'), 'Good', 'Attention')}"
+		},
+		{
+			"type": "TextBlock",
+			"text": "Leave Application: @{triggerBody()?['leave_application']}",
+			"isSubtle": true,
+			"spacing": "None"
+		},
+		{
+			"type": "FactSet",
+			"separator": true,
+			"facts": [
+				{
+					"title": "Employee:",
+					"value": "@{triggerBody()?['employee_name']} (@{triggerBody()?['employee']})"
+				},
+				{
+					"title": "Leave Type:",
+					"value": "@{triggerBody()?['leave_type']}"
+				},
+				{
+					"title": "From Date:",
+					"value": "@{triggerBody()?['from_date_formatted']}"
+				},
+				{
+					"title": "To Date:",
+					"value": "@{triggerBody()?['to_date_formatted']}"
+				},
+				{
+					"title": "Total Days:",
+					"value": "@{triggerBody()?['total_leave_days']}"
+				},
+				{
+					"title": "Status:",
+					"value": "@{triggerBody()?['status']}"
+				},
+				{
+					"title": "Reviewed By:",
+					"value": "@{triggerBody()?['action_by']}"
+				},
+				{
+					"title": "Remarks:",
+					"value": "@{if(empty(triggerBody()?['rejection_reason']), 'N/A', triggerBody()?['rejection_reason'])}"
+				}
+			]
+		}
+	],
+	"actions": [
+		{
+			"type": "Action.OpenUrl",
+			"title": "View in ERPNext",
+			"url": "@{triggerBody()?['leave_application_url']}"
+		}
+	]
+}
