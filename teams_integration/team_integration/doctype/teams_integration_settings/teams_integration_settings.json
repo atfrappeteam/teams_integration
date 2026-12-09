@@ -5,15 +5,26 @@
  "engine": "InnoDB",
  "field_order": [
   "enabled",
+  "integration_mode",
+  "col_break_top",
+  "send_employee_status_notification",
+  "require_rejection_reason",
+  "request_timeout_seconds",
+  "section_teams_bot",
+  "bot_tenant_id",
+  "bot_app_id",
+  "bot_app_secret",
+  "col_break_bot",
+  "teams_app_catalog_id",
+  "bot_service_url",
+  "verify_bot_jwt",
+  "bot_messaging_endpoint",
   "section_power_automate",
   "approver_webhook_url",
   "employee_webhook_url",
-  "send_employee_status_notification",
-  "request_timeout_seconds",
   "section_security",
   "callback_secret",
   "require_callback_secret",
-  "require_rejection_reason",
   "section_links",
   "erpnext_base_url"
  ],
@@ -25,6 +36,93 @@
    "label": "Enable Teams Integration"
   },
   {
+   "default": "Direct Microsoft Teams Bot",
+   "fieldname": "integration_mode",
+   "fieldtype": "Select",
+   "label": "Integration Mode",
+   "options": "Direct Microsoft Teams Bot\nPower Automate Webhook",
+   "reqd": 1
+  },
+  {
+   "fieldname": "col_break_top",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "fieldname": "send_employee_status_notification",
+   "fieldtype": "Check",
+   "label": "Notify Employee on Approval / Rejection"
+  },
+  {
+   "default": "0",
+   "fieldname": "require_rejection_reason",
+   "fieldtype": "Check",
+   "label": "Require Rejection Reason"
+  },
+  {
+   "default": "15",
+   "fieldname": "request_timeout_seconds",
+   "fieldtype": "Int",
+   "label": "HTTP Request Timeout (Seconds)"
+  },
+  {
+   "depends_on": "eval:doc.integration_mode == 'Direct Microsoft Teams Bot'",
+   "fieldname": "section_teams_bot",
+   "fieldtype": "Section Break",
+   "label": "Direct Microsoft Teams Bot (Free Azure Bot F0)"
+  },
+  {
+   "description": "Microsoft Entra ID (Azure AD) Directory / Tenant ID.",
+   "fieldname": "bot_tenant_id",
+   "fieldtype": "Data",
+   "label": "Microsoft Tenant ID"
+  },
+  {
+   "description": "Application (client) ID from Microsoft Entra ID / Azure Bot.",
+   "fieldname": "bot_app_id",
+   "fieldtype": "Data",
+   "label": "Bot App (Client) ID"
+  },
+  {
+   "description": "Client secret value from Microsoft Entra ID -> Certificates & secrets.",
+   "fieldname": "bot_app_secret",
+   "fieldtype": "Password",
+   "label": "Bot App Client Secret"
+  },
+  {
+   "fieldname": "col_break_bot",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Optional Teams App Catalog ID (GUID from Teams Admin Center) so ERPNext can auto-install the bot for approvers via Microsoft Graph.",
+   "fieldname": "teams_app_catalog_id",
+   "fieldtype": "Data",
+   "label": "Teams App Catalog ID (Optional)"
+  },
+  {
+   "default": "https://smba.trafficmanager.net/in/",
+   "description": "Regional Bot Framework service URL (e.g. https://smba.trafficmanager.net/in/ for India, /amer/, /emea/, /apac/).",
+   "fieldname": "bot_service_url",
+   "fieldtype": "Data",
+   "label": "Default Bot Service URL"
+  },
+  {
+   "default": "1",
+   "description": "Verify Microsoft Bot Framework JWT signature on incoming Teams button clicks.",
+   "fieldname": "verify_bot_jwt",
+   "fieldtype": "Check",
+   "label": "Verify Microsoft Bot JWT Signature"
+  },
+  {
+   "description": "Copy this URL into Azure Bot -> Configuration -> Messaging endpoint.",
+   "fieldname": "bot_messaging_endpoint",
+   "fieldtype": "Data",
+   "length": 500,
+   "label": "Bot Messaging Endpoint URL",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.integration_mode == 'Power Automate Webhook'",
    "fieldname": "section_power_automate",
    "fieldtype": "Section Break",
    "label": "Power Automate Webhooks"
@@ -44,21 +142,10 @@
    "label": "Employee Status Webhook URL"
   },
   {
-   "default": "1",
-   "fieldname": "send_employee_status_notification",
-   "fieldtype": "Check",
-   "label": "Notify Employee on Approval / Rejection"
-  },
-  {
-   "default": "15",
-   "fieldname": "request_timeout_seconds",
-   "fieldtype": "Int",
-   "label": "HTTP Request Timeout (Seconds)"
-  },
-  {
+   "depends_on": "eval:doc.integration_mode == 'Power Automate Webhook'",
    "fieldname": "section_security",
    "fieldtype": "Section Break",
-   "label": "Callback Security & Validation"
+   "label": "Power Automate Callback Security"
   },
   {
    "description": "Shared secret expected from Power Automate in the X-Teams-Webhook-Secret header when calling ERPNext approval/rejection APIs.",
@@ -73,18 +160,12 @@
    "label": "Require Callback Secret"
   },
   {
-   "default": "0",
-   "fieldname": "require_rejection_reason",
-   "fieldtype": "Check",
-   "label": "Require Rejection Reason"
-  },
-  {
    "fieldname": "section_links",
    "fieldtype": "Section Break",
    "label": "ERPNext Links"
   },
   {
-   "description": "Optional public ERPNext URL used in Teams card links (defaults to site URL if left blank).",
+   "description": "Public HTTPS ERPNext URL (e.g. https://hrms-uat.assimilate.co.in) used for Teams card links and the Bot Messaging Endpoint.",
    "fieldname": "erpnext_base_url",
    "fieldtype": "Data",
    "length": 255,
@@ -94,7 +175,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-09 10:50:00.000000",
+ "modified": "2026-12-09 13:30:00.000000",
  "modified_by": "Administrator",
  "module": "Team integration",
  "name": "Teams Integration Settings",

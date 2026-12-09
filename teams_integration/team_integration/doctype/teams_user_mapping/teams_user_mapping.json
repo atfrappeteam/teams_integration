@@ -1,0 +1,122 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-12-09 13:35:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "email",
+  "user",
+  "display_name",
+  "col_break_1",
+  "aad_object_id",
+  "teams_user_id",
+  "tenant_id",
+  "section_chat",
+  "conversation_id",
+  "service_url",
+  "last_seen_on"
+ ],
+ "fields": [
+  {
+   "fieldname": "email",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Email / Teams Login",
+   "search_index": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "ERPNext User",
+   "options": "User"
+  },
+  {
+   "fieldname": "display_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Teams Display Name"
+  },
+  {
+   "fieldname": "col_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "aad_object_id",
+   "fieldtype": "Data",
+   "label": "Microsoft Entra Object ID",
+   "search_index": 1
+  },
+  {
+   "fieldname": "teams_user_id",
+   "fieldtype": "Data",
+   "label": "Teams User ID",
+   "search_index": 1
+  },
+  {
+   "fieldname": "tenant_id",
+   "fieldtype": "Data",
+   "label": "Tenant ID"
+  },
+  {
+   "fieldname": "section_chat",
+   "fieldtype": "Section Break",
+   "label": "Bot Conversation Reference"
+  },
+  {
+   "fieldname": "conversation_id",
+   "fieldtype": "Data",
+   "label": "Conversation ID",
+   "length": 500
+  },
+  {
+   "fieldname": "service_url",
+   "fieldtype": "Data",
+   "label": "Bot Service URL",
+   "length": 255
+  },
+  {
+   "fieldname": "last_seen_on",
+   "fieldtype": "Datetime",
+   "label": "Last Seen On",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-09 13:35:00.000000",
+ "modified_by": "Administrator",
+ "module": "Team integration",
+ "name": "Teams User Mapping",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "HR Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

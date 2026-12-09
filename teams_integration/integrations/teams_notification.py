@@ -9,6 +9,13 @@ from teams_integration.integrations.power_automate import (
 	get_teams_settings,
 	post_to_power_automate,
 )
+from teams_integration.integrations.teams_bot import (
+	build_employee_status_card,
+	build_leave_approval_card,
+	build_leave_resolved_card,
+	send_bot_adaptive_card,
+	update_bot_adaptive_card,
+)
 
 
 def resolve_user_email(user_id: str | None) -> str:
@@ -41,6 +48,22 @@ def resolve_employee_teams_email(employee_id: str | None) -> str:
 	return (emp.company_email or emp.prefered_email or emp.personal_email or "").strip()
 
 
+def _is_approver_delivery_configured(settings) -> bool:
+	if not settings:
+		return False
+	if (settings.integration_mode or "Direct Microsoft Teams Bot") == "Direct Microsoft Teams Bot":
+		return bool((settings.bot_app_id or "").strip() and (settings.bot_tenant_id or "").strip())
+	return bool((settings.approver_webhook_url or "").strip())
+
+
+def _is_employee_delivery_configured(settings) -> bool:
+	if not settings or not cint(settings.send_employee_status_notification):
+		return False
+	if (settings.integration_mode or "Direct Microsoft Teams Bot") == "Direct Microsoft Teams Bot":
+		return bool((settings.bot_app_id or "").strip() and (settings.bot_tenant_id or "").strip())
+	return bool((settings.employee_webhook_url or "").strip())
+
+
 def on_leave_application_update(doc, method=None):
 	"""Enqueue a Teams approval card when an Open Leave Application needs approver notification."""
 	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
@@ -51,7 +74,7 @@ def on_leave_application_update(doc, method=None):
 		return
 
 	settings = get_teams_settings()
-	if not settings or not (settings.approver_webhook_url or "").strip():
+	if not _is_approver_delivery_configured(settings):
 		return
 
 	already_sent = cint(doc.get("custom_teams_notification_sent"))
@@ -82,36 +105,63 @@ def on_leave_application_update(doc, method=None):
 
 
 def on_leave_application_submit(doc, method=None):
-	"""Notify the employee on Microsoft Teams when a Leave Application is Approved or Rejected."""
+	"""Notify employee and resolve any open Teams Bot card when Leave Application is Approved or Rejected."""
 	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
 		return
 	if getattr(doc.flags, "skip_teams_notification", False):
 		return
 	if doc.docstatus != 1 or doc.status not in ("Approved", "Rejected"):
 		return
+
+	settings = get_teams_settings()
+	if not settings:
+		return
+
+	if (
+		(settings.integration_mode or "Direct Microsoft Teams Bot") == "Direct Microsoft Teams Bot"
+		and doc.get("custom_teams_card_activity_id")
+		and doc.get("custom_teams_action_source") != "Microsoft Teams"
+	):
+		frappe.enqueue(
+			"teams_integration.integrations.teams_notification.sync_resolved_bot_card",
+			queue="short",
+			enqueue_after_commit=True,
+			leave_application=doc.name,
+		)
+
 	if cint(doc.get("custom_teams_employee_notified")):
 		return
 
+	if _is_employee_delivery_configured(settings):
+		frappe.enqueue(
+			"teams_integration.integrations.teams_notification.send_employee_status_notification",
+			queue="short",
+			enqueue_after_commit=True,
+			leave_application=doc.name,
+		)
+
+
+def sync_resolved_bot_card(leave_application: str):
+	"""Background job: update the original Teams Bot card when approved/rejected directly in ERPNext."""
 	settings = get_teams_settings()
-	if (
-		not settings
-		or not cint(settings.send_employee_status_notification)
-		or not (settings.employee_webhook_url or "").strip()
-	):
+	if not settings or (settings.integration_mode or "") != "Direct Microsoft Teams Bot":
 		return
 
-	frappe.enqueue(
-		"teams_integration.integrations.teams_notification.send_employee_status_notification",
-		queue="short",
-		enqueue_after_commit=True,
-		leave_application=doc.name,
-	)
+	doc = frappe.get_doc("Leave Application", leave_application)
+	activity_id = doc.get("custom_teams_card_activity_id")
+	conversation_id = doc.get("custom_teams_card_conversation_id")
+	service_url = doc.get("custom_teams_card_service_url")
+	if not (activity_id and conversation_id and service_url):
+		return
+
+	card = build_leave_resolved_card(doc, settings)
+	update_bot_adaptive_card(service_url, conversation_id, activity_id, card, settings)
 
 
 def send_leave_approval_notification(leave_application: str):
-	"""Background job: send pending Leave Application details to Power Automate for Teams delivery."""
+	"""Background job: send pending Leave Application card to Teams Bot or Power Automate."""
 	settings = get_teams_settings()
-	if not settings or not (settings.approver_webhook_url or "").strip():
+	if not _is_approver_delivery_configured(settings):
 		return
 
 	doc = frappe.get_doc("Leave Application", leave_application)
@@ -119,12 +169,28 @@ def send_leave_approval_notification(leave_application: str):
 		return
 
 	payload = build_approver_payload(doc, settings)
+	extra_fields: dict = {}
+
 	try:
-		post_to_power_automate(
-			settings.approver_webhook_url,
-			payload,
-			timeout=cint(settings.request_timeout_seconds) or 15,
-		)
+		if (settings.integration_mode or "Direct Microsoft Teams Bot") == "Direct Microsoft Teams Bot":
+			card = build_leave_approval_card(payload)
+			delivery = send_bot_adaptive_card(
+				payload["leave_approver_email"],
+				card,
+				settings,
+				summary_text=f"Leave Approval Request: {doc.employee_name} ({doc.name})",
+			)
+			extra_fields = {
+				"custom_teams_card_activity_id": delivery.get("activity_id", ""),
+				"custom_teams_card_conversation_id": delivery.get("conversation_id", ""),
+				"custom_teams_card_service_url": delivery.get("service_url", ""),
+			}
+		else:
+			post_to_power_automate(
+				settings.approver_webhook_url,
+				payload,
+				timeout=cint(settings.request_timeout_seconds) or 15,
+			)
 	except Exception:
 		_set_leave_fields(
 			doc.name,
@@ -146,18 +212,15 @@ def send_leave_approval_notification(leave_application: str):
 			"custom_teams_notification_status": "Sent",
 			"custom_teams_notified_approver": doc.leave_approver,
 			"custom_teams_notified_on": now_datetime(),
+			**extra_fields,
 		},
 	)
 
 
 def send_employee_status_notification(leave_application: str):
-	"""Background job: notify the employee via Power Automate when leave is Approved or Rejected."""
+	"""Background job: notify the employee via Teams Bot or Power Automate when leave is Approved/Rejected."""
 	settings = get_teams_settings()
-	if (
-		not settings
-		or not cint(settings.send_employee_status_notification)
-		or not (settings.employee_webhook_url or "").strip()
-	):
+	if not _is_employee_delivery_configured(settings):
 		return
 
 	doc = frappe.get_doc("Leave Application", leave_application)
@@ -170,11 +233,20 @@ def send_employee_status_notification(leave_application: str):
 
 	payload = build_employee_status_payload(doc, settings, employee_email=employee_email)
 	try:
-		post_to_power_automate(
-			settings.employee_webhook_url,
-			payload,
-			timeout=cint(settings.request_timeout_seconds) or 15,
-		)
+		if (settings.integration_mode or "Direct Microsoft Teams Bot") == "Direct Microsoft Teams Bot":
+			card = build_employee_status_card(payload)
+			send_bot_adaptive_card(
+				employee_email,
+				card,
+				settings,
+				summary_text=f"Leave Application {doc.status}: {doc.name}",
+			)
+		else:
+			post_to_power_automate(
+				settings.employee_webhook_url,
+				payload,
+				timeout=cint(settings.request_timeout_seconds) or 15,
+			)
 	except Exception:
 		frappe.log_error(
 			title=f"Teams Employee Leave Status Notification Failed ({doc.name})",
@@ -186,7 +258,7 @@ def send_employee_status_notification(leave_application: str):
 
 
 def build_approver_payload(doc, settings) -> dict:
-	"""Build JSON payload sent to Power Automate for the Leave Approver Adaptive Card."""
+	"""Build JSON payload for the Leave Approver Adaptive Card."""
 	base_url = get_erpnext_base_url(settings)
 	approver_email = resolve_user_email(doc.leave_approver)
 	employee_email = resolve_employee_teams_email(doc.employee)
@@ -220,7 +292,7 @@ def build_approver_payload(doc, settings) -> dict:
 
 
 def build_employee_status_payload(doc, settings, employee_email: str | None = None) -> dict:
-	"""Build JSON payload sent to Power Automate to notify the employee of approval/rejection."""
+	"""Build JSON payload to notify the employee of approval/rejection."""
 	base_url = get_erpnext_base_url(settings)
 	resolved_employee_email = employee_email or resolve_employee_teams_email(doc.employee)
 

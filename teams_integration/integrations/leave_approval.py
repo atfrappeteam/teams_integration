@@ -25,7 +25,7 @@ def approve_leave_application(
 	comments: str | None = None,
 ) -> dict:
 	"""Approve and submit an Open Leave Application from Microsoft Teams / Power Automate."""
-	return _process_leave_decision(
+	return execute_leave_decision(
 		leave_application=leave_application,
 		target_status="Approved",
 		approver_email=approver_email,
@@ -40,7 +40,7 @@ def reject_leave_application(
 	rejection_reason: str | None = None,
 ) -> dict:
 	"""Reject and submit an Open Leave Application from Microsoft Teams / Power Automate."""
-	return _process_leave_decision(
+	return execute_leave_decision(
 		leave_application=leave_application,
 		target_status="Rejected",
 		approver_email=approver_email,
@@ -56,13 +56,13 @@ def process_leave_decision(
 	rejection_reason: str | None = None,
 	comments: str | None = None,
 ) -> dict:
-	"""Unified endpoint accepting action='Approve' or 'Reject' for Power Automate."""
+	"""Unified endpoint accepting action='Approve' or 'Reject'."""
 	normalized = (action or "").strip().lower()
 	target_status = ACTION_TO_STATUS.get(normalized)
 	if not target_status:
 		frappe.throw(_("Invalid action '{0}'. Expected 'Approve' or 'Reject'.").format(action))
 
-	return _process_leave_decision(
+	return execute_leave_decision(
 		leave_application=leave_application,
 		target_status=target_status,
 		approver_email=approver_email,
@@ -71,14 +71,15 @@ def process_leave_decision(
 	)
 
 
-def _process_leave_decision(
+def execute_leave_decision(
 	leave_application: str,
 	target_status: str,
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
+	verify_secret: bool = True,
 ) -> dict:
-	settings = _validate_settings_and_secret()
+	settings = _validate_settings_and_secret(verify_secret=verify_secret)
 
 	leave_name = (leave_application or "").strip()
 	if not leave_name:
@@ -142,12 +143,12 @@ def _process_leave_decision(
 	}
 
 
-def _validate_settings_and_secret():
+def _validate_settings_and_secret(verify_secret: bool = True):
 	settings = get_teams_settings()
 	if not settings:
 		frappe.throw(_("Microsoft Teams Integration is disabled in Teams Integration Settings."))
 
-	if cint(settings.require_callback_secret):
+	if verify_secret and cint(settings.require_callback_secret):
 		expected_secret = get_callback_secret()
 		if not expected_secret:
 			frappe.throw(

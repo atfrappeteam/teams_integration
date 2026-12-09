@@ -1,0 +1,776 @@
+# Copyright (c) 2026, Assimilate Technologies Pvt Ltd and contributors
+# For license information, please see license.txt
+
+import io
+import json
+import struct
+import zipfile
+import zlib
+from typing import Any
+from urllib.parse import quote
+
+import jwt
+import requests
+
+import frappe
+from frappe import _
+from frappe.utils import cint, flt, formatdate, get_fullname, now_datetime
+from frappe.utils.password import get_decrypted_password
+
+from teams_integration.integrations.power_automate import get_erpnext_base_url, get_teams_settings
+
+BOT_OPENID_CONFIG_URL = "https://login.botframework.com/v1/.well-known/openidconfiguration"
+BOT_ISSUER = "https://api.botframework.com"
+DEFAULT_SERVICE_URL = "https://smba.trafficmanager.net/in/"
+
+
+def _get_bot_secret() -> str:
+	secret = get_decrypted_password(
+		"Teams Integration Settings",
+		"Teams Integration Settings",
+		"bot_app_secret",
+		raise_exception=False,
+	)
+	return (secret or frappe.conf.get("teams_bot_app_secret") or "").strip()
+
+
+def _get_oauth_token(settings, scope: str, cache_prefix: str) -> str:
+	app_id = (settings.bot_app_id or "").strip()
+	tenant_id = (settings.bot_tenant_id or "").strip() or "botframework.com"
+	app_secret = _get_bot_secret()
+
+	if not app_id or not app_secret:
+		frappe.throw(_("Bot App (Client) ID and Bot App Client Secret are required."))
+
+	cache_key = f"{cache_prefix}:{tenant_id}:{app_id}"
+	cached = frappe.cache.get_value(cache_key)
+	if cached:
+		return cached
+
+	token_url = f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token"
+	resp = requests.post(
+		token_url,
+		data={
+			"grant_type": "client_credentials",
+			"client_id": app_id,
+			"client_secret": app_secret,
+			"scope": scope,
+		},
+		timeout=cint(settings.request_timeout_seconds) or 15,
+	)
+	if not (200 <= resp.status_code < 300):
+		frappe.throw(
+			_("Failed to obtain Microsoft OAuth token (HTTP {0}): {1}").format(
+				resp.status_code, (resp.text or "")[:400]
+			)
+		)
+
+	data = resp.json()
+	access_token = data["access_token"]
+	ttl = max(60, cint(data.get("expires_in", 3600)) - 120)
+	frappe.cache.set_value(cache_key, access_token, expires_in_sec=ttl)
+	return access_token
+
+
+def get_bot_access_token(settings) -> str:
+	return _get_oauth_token(settings, "https://api.botframework.com/.default", "teams_bot_token")
+
+
+def get_graph_access_token(settings) -> str:
+	return _get_oauth_token(settings, "https://graph.microsoft.com/.default", "teams_graph_token")
+
+
+def lookup_aad_user(identifier: str, settings) -> dict[str, str] | None:
+	"""Look up a Microsoft Entra user by email, UPN, or object ID using Microsoft Graph."""
+	target = (identifier or "").strip()
+	if not target:
+		return None
+
+	try:
+		token = get_graph_access_token(settings)
+	except Exception:
+		return None
+
+	headers = {"Authorization": f"Bearer {token}"}
+	timeout = cint(settings.request_timeout_seconds) or 15
+	select = "id,mail,userPrincipalName,displayName"
+
+	resp = requests.get(
+		f"https://graph.microsoft.com/v1.0/users/{quote(target)}?$select={select}",
+		headers=headers,
+		timeout=timeout,
+	)
+	if resp.status_code == 200:
+		return resp.json()
+
+	if "@" in target:
+		safe_email = target.replace("'", "''")
+		filter_expr = f"mail eq '{safe_email}' or userPrincipalName eq '{safe_email}'"
+		search_resp = requests.get(
+			f"https://graph.microsoft.com/v1.0/users?$filter={quote(filter_expr)}&$select={select}&$top=1",
+			headers=headers,
+			timeout=timeout,
+		)
+		if search_resp.status_code == 200:
+			values = search_resp.json().get("value") or []
+			if values:
+				return values[0]
+
+	return None
+
+
+def install_teams_app_for_user(aad_object_id: str, settings) -> None:
+	"""Proactively install the Teams Bot app for a user via Microsoft Graph if Catalog ID is configured."""
+	catalog_id = (settings.teams_app_catalog_id or "").strip()
+	if not catalog_id or not aad_object_id:
+		return
+
+	token = get_graph_access_token(settings)
+	resp = requests.post(
+		f"https://graph.microsoft.com/v1.0/users/{quote(aad_object_id)}/teamwork/installedApps",
+		headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+		json={"teamsApp@odata.bind": f"https://graph.microsoft.com/v1.0/appCatalogs/teamsApps/{catalog_id}"},
+		timeout=cint(settings.request_timeout_seconds) or 15,
+	)
+	# 409 Conflict means the app is already installed for this user.
+	if resp.status_code not in (200, 201, 204, 409):
+		frappe.log_error(
+			title="Teams App Proactive Install Warning",
+			message=f"User {aad_object_id}: HTTP {resp.status_code} - {resp.text[:500]}",
+		)
+
+
+def _find_mapping_by_email(email: str):
+	normalized = (email or "").strip().lower()
+	if not normalized:
+		return None
+	name = frappe.db.get_value("Teams User Mapping", {"email": normalized}, "name")
+	if not name:
+		user_name = frappe.db.get_value("User", {"email": normalized}, "name") or normalized
+		name = frappe.db.get_value("Teams User Mapping", {"user": user_name}, "name")
+	return frappe.get_doc("Teams User Mapping", name) if name else None
+
+
+def _upsert_mapping(
+	*,
+	email: str | None = None,
+	aad_object_id: str | None = None,
+	teams_user_id: str | None = None,
+	display_name: str | None = None,
+	conversation_id: str | None = None,
+	service_url: str | None = None,
+	tenant_id: str | None = None,
+):
+	normalized_email = (email or "").strip().lower()
+	existing_name = None
+	if aad_object_id:
+		existing_name = frappe.db.get_value("Teams User Mapping", {"aad_object_id": aad_object_id}, "name")
+	if not existing_name and teams_user_id:
+		existing_name = frappe.db.get_value("Teams User Mapping", {"teams_user_id": teams_user_id}, "name")
+	if not existing_name and normalized_email:
+		existing_name = frappe.db.get_value("Teams User Mapping", {"email": normalized_email}, "name")
+
+	if existing_name:
+		doc = frappe.get_doc("Teams User Mapping", existing_name)
+	else:
+		doc = frappe.new_doc("Teams User Mapping")
+
+	if normalized_email:
+		doc.email = normalized_email
+	if aad_object_id:
+		doc.aad_object_id = aad_object_id
+	if teams_user_id:
+		doc.teams_user_id = teams_user_id
+	if display_name:
+		doc.display_name = display_name
+	if conversation_id:
+		doc.conversation_id = conversation_id
+	if service_url:
+		doc.service_url = service_url.rstrip("/") + "/"
+	if tenant_id:
+		doc.tenant_id = tenant_id
+	doc.last_seen_on = now_datetime()
+
+	doc.save(ignore_permissions=True)
+	return doc
+
+
+def ensure_user_conversation(email: str, settings) -> tuple[str, str]:
+	"""Resolve or create a 1-on-1 Teams Bot conversation for the given user email."""
+	normalized_email = (email or "").strip().lower()
+	if not normalized_email:
+		frappe.throw(_("Recipient Microsoft Teams email is empty."))
+
+	mapping = _find_mapping_by_email(normalized_email)
+	if mapping and mapping.conversation_id and mapping.service_url:
+		return mapping.service_url.rstrip("/") + "/", mapping.conversation_id
+
+	aad_user = lookup_aad_user(normalized_email, settings)
+	aad_id = (aad_user or {}).get("id") or (mapping.aad_object_id if mapping else "")
+	teams_user_id = mapping.teams_user_id if mapping else ""
+	display_name = (aad_user or {}).get("displayName") or (mapping.display_name if mapping else "")
+
+	if aad_id and (settings.teams_app_catalog_id or "").strip():
+		install_teams_app_for_user(aad_id, settings)
+
+	member_id = teams_user_id or aad_id
+	if not member_id:
+		frappe.throw(
+			_(
+				"No Microsoft Teams chat mapping found for {0}. Have the user send 'hi' to the ERPNext Teams Bot once, or configure Microsoft Graph User.Read.All + Teams App Catalog ID."
+			).format(email)
+		)
+
+	service_url = (
+		(mapping.service_url if mapping else None)
+		or (settings.bot_service_url or "").strip()
+		or DEFAULT_SERVICE_URL
+	)
+	service_url = service_url.rstrip("/") + "/"
+	tenant_id = (mapping.tenant_id if mapping else None) or (settings.bot_tenant_id or "").strip()
+	app_id = (settings.bot_app_id or "").strip()
+
+	token = get_bot_access_token(settings)
+	body: dict[str, Any] = {
+		"bot": {"id": f"28:{app_id}"},
+		"isGroup": False,
+		"members": [{"id": member_id}],
+		"channelData": {"tenant": {"id": tenant_id}} if tenant_id else {},
+	}
+	if tenant_id:
+		body["tenantId"] = tenant_id
+
+	resp = requests.post(
+		f"{service_url}v3/conversations",
+		headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+		json=body,
+		timeout=cint(settings.request_timeout_seconds) or 15,
+	)
+	if not (200 <= resp.status_code < 300):
+		frappe.throw(
+			_("Failed to open Microsoft Teams chat for {0} (HTTP {1}): {2}").format(
+				email, resp.status_code, (resp.text or "")[:500]
+			)
+		)
+
+	conversation_id = resp.json()["id"]
+	_upsert_mapping(
+		email=normalized_email,
+		aad_object_id=aad_id,
+		teams_user_id=teams_user_id,
+		display_name=display_name,
+		conversation_id=conversation_id,
+		service_url=service_url,
+		tenant_id=tenant_id,
+	)
+	return service_url, conversation_id
+
+
+def send_bot_adaptive_card(email: str, card: dict, settings, summary_text: str = "") -> dict[str, str]:
+	"""Send an Adaptive Card directly to a Microsoft Teams user's 1-on-1 bot chat."""
+	service_url, conversation_id = ensure_user_conversation(email, settings)
+	token = get_bot_access_token(settings)
+
+	activity = {
+		"type": "message",
+		"summary": summary_text or "ERPNext Leave Notification",
+		"attachments": [
+			{
+				"contentType": "application/vnd.microsoft.card.adaptive",
+				"content": card,
+			}
+		],
+	}
+
+	resp = requests.post(
+		f"{service_url}v3/conversations/{quote(conversation_id, safe='')}/activities",
+		headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+		json=activity,
+		timeout=cint(settings.request_timeout_seconds) or 15,
+	)
+	if not (200 <= resp.status_code < 300):
+		frappe.throw(
+			_("Teams Bot failed to send card to {0} (HTTP {1}): {2}").format(
+				email, resp.status_code, (resp.text or "")[:500]
+			)
+		)
+
+	return {
+		"activity_id": resp.json().get("id", ""),
+		"conversation_id": conversation_id,
+		"service_url": service_url,
+	}
+
+
+def update_bot_adaptive_card(
+	service_url: str,
+	conversation_id: str,
+	activity_id: str,
+	card: dict,
+	settings,
+) -> None:
+	"""Update an existing Teams Adaptive Card in-place so buttons are replaced with the final status."""
+	if not (service_url and conversation_id and activity_id):
+		return
+
+	normalized_url = service_url.rstrip("/") + "/"
+	token = get_bot_access_token(settings)
+	activity = {
+		"type": "message",
+		"id": activity_id,
+		"attachments": [
+			{
+				"contentType": "application/vnd.microsoft.card.adaptive",
+				"content": card,
+			}
+		],
+	}
+
+	resp = requests.put(
+		f"{normalized_url}v3/conversations/{quote(conversation_id, safe='')}/activities/{quote(activity_id, safe='')}",
+		headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+		json=activity,
+		timeout=cint(settings.request_timeout_seconds) or 15,
+	)
+	if not (200 <= resp.status_code < 300):
+		frappe.log_error(
+			title="Teams Card In-Place Update Warning",
+			message=f"Activity {activity_id}: HTTP {resp.status_code} - {resp.text[:500]}",
+		)
+
+
+def send_bot_text_reply(service_url: str, conversation_id: str, text: str, settings) -> None:
+	"""Send a plain text message in the Teams Bot conversation."""
+	if not (service_url and conversation_id and text):
+		return
+
+	normalized_url = service_url.rstrip("/") + "/"
+	token = get_bot_access_token(settings)
+	requests.post(
+		f"{normalized_url}v3/conversations/{quote(conversation_id, safe='')}/activities",
+		headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+		json={"type": "message", "text": text},
+		timeout=cint(settings.request_timeout_seconds) or 15,
+	)
+
+
+def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
+	"""Build an Adaptive Card v1.4 for Leave Approval with Approve and inline Reject Reason."""
+	leave_name = payload["leave_application"]
+	return {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{
+				"type": "TextBlock",
+				"text": "New Leave Approval Request",
+				"weight": "Bolder",
+				"size": "Medium",
+				"color": "Accent",
+			},
+			{
+				"type": "TextBlock",
+				"text": f"Leave Application: {leave_name}",
+				"isSubtle": True,
+				"spacing": "None",
+			},
+			{
+				"type": "FactSet",
+				"separator": True,
+				"facts": [
+					{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
+					{"title": "Department:", "value": payload.get("department") or "-"},
+					{"title": "Leave Type:", "value": payload["leave_type"]},
+					{"title": "From Date:", "value": payload["from_date_formatted"]},
+					{"title": "To Date:", "value": payload["to_date_formatted"]},
+					{"title": "Total Days:", "value": str(payload["total_leave_days"])},
+					{"title": "Leave Balance:", "value": str(payload.get("leave_balance", 0))},
+					{"title": "Reason:", "value": payload["reason"]},
+				],
+			},
+		],
+		"actions": [
+			{
+				"type": "Action.Submit",
+				"title": "Approve",
+				"style": "positive",
+				"data": {"action": "Approve", "leave_application": leave_name},
+			},
+			{
+				"type": "Action.ShowCard",
+				"title": "Reject",
+				"style": "destructive",
+				"card": {
+					"type": "AdaptiveCard",
+					"body": [
+						{
+							"type": "Input.Text",
+							"id": "rejection_reason",
+							"label": "Rejection Reason",
+							"placeholder": "Enter reason for rejecting this leave request...",
+							"isMultiline": True,
+						}
+					],
+					"actions": [
+						{
+							"type": "Action.Submit",
+							"title": "Confirm Reject",
+							"style": "destructive",
+							"data": {"action": "Reject", "leave_application": leave_name},
+						}
+					],
+				},
+			},
+			{
+				"type": "Action.OpenUrl",
+				"title": "Open in ERPNext",
+				"url": payload["leave_application_url"],
+			},
+		],
+	}
+
+
+def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
+	"""Build an Adaptive Card replacing Approve/Reject buttons with the recorded decision."""
+	base_url = get_erpnext_base_url(settings)
+	status = doc.status
+	color = "Good" if status == "Approved" else "Attention"
+	action_by = doc.get("custom_teams_action_by") or doc.modified_by or ""
+	action_by_name = get_fullname(action_by) if action_by else "-"
+	reason = (doc.get("custom_teams_rejection_reason") or "").strip()
+
+	facts = [
+		{"title": "Employee:", "value": f"{doc.employee_name or doc.employee} ({doc.employee})"},
+		{"title": "Leave Type:", "value": doc.leave_type},
+		{"title": "From Date:", "value": formatdate(doc.from_date, "dd-MMM-yyyy")},
+		{"title": "To Date:", "value": formatdate(doc.to_date, "dd-MMM-yyyy")},
+		{"title": "Total Days:", "value": str(flt(doc.total_leave_days))},
+		{"title": "Status:", "value": status},
+		{"title": "Reviewed By:", "value": action_by_name},
+	]
+	if reason:
+		facts.append({"title": "Rejection Reason:", "value": reason})
+
+	return {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{
+				"type": "TextBlock",
+				"text": f"Leave Application {status}",
+				"weight": "Bolder",
+				"size": "Medium",
+				"color": color,
+			},
+			{
+				"type": "TextBlock",
+				"text": f"Leave Application: {doc.name}",
+				"isSubtle": True,
+				"spacing": "None",
+			},
+			{"type": "FactSet", "separator": True, "facts": facts},
+		],
+		"actions": [
+			{
+				"type": "Action.OpenUrl",
+				"title": "Open in ERPNext",
+				"url": f"{base_url}/app/leave-application/{doc.name}",
+			}
+		],
+	}
+
+
+def build_employee_status_card(payload: dict[str, Any]) -> dict[str, Any]:
+	"""Build an Adaptive Card notifying an employee that their Leave Application was Approved or Rejected."""
+	status = payload["status"]
+	color = "Good" if status == "Approved" else "Attention"
+	facts = [
+		{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
+		{"title": "Leave Type:", "value": payload["leave_type"]},
+		{"title": "From Date:", "value": payload["from_date_formatted"]},
+		{"title": "To Date:", "value": payload["to_date_formatted"]},
+		{"title": "Total Days:", "value": str(payload["total_leave_days"])},
+		{"title": "Status:", "value": status},
+		{"title": "Reviewed By:", "value": payload.get("leave_approver_name") or payload.get("action_by") or "-"},
+	]
+	if payload.get("rejection_reason"):
+		facts.append({"title": "Rejection Reason:", "value": payload["rejection_reason"]})
+
+	return {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{
+				"type": "TextBlock",
+				"text": f"Your Leave Application is {status}",
+				"weight": "Bolder",
+				"size": "Medium",
+				"color": color,
+			},
+			{
+				"type": "TextBlock",
+				"text": f"Leave Application: {payload['leave_application']}",
+				"isSubtle": True,
+				"spacing": "None",
+			},
+			{"type": "FactSet", "separator": True, "facts": facts},
+		],
+		"actions": [
+			{
+				"type": "Action.OpenUrl",
+				"title": "View in ERPNext",
+				"url": payload["leave_application_url"],
+			}
+		],
+	}
+
+
+def _get_botframework_jwks() -> dict[str, Any]:
+	cache_key = "teams_botframework_jwks"
+	cached = frappe.cache.get_value(cache_key)
+	if cached:
+		return cached
+
+	openid = requests.get(BOT_OPENID_CONFIG_URL, timeout=10).json()
+	jwks = requests.get(openid["jwks_uri"], timeout=10).json()
+	frappe.cache.set_value(cache_key, jwks, expires_in_sec=43200)
+	return jwks
+
+
+def verify_bot_jwt_token(auth_header: str, settings, activity_service_url: str = "") -> dict[str, Any]:
+	"""Verify an incoming Microsoft Bot Framework Bearer JWT against Microsoft's JWKS keys."""
+	if not auth_header or not auth_header.lower().startswith("bearer "):
+		frappe.throw(_("Missing Microsoft Bot Framework Bearer token."), frappe.AuthenticationError)
+
+	token = auth_header.split(" ", 1)[1].strip()
+	unverified_header = jwt.get_unverified_header(token)
+	kid = unverified_header.get("kid")
+	jwks = _get_botframework_jwks()
+
+	matching_key = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
+	if not matching_key:
+		frappe.cache.delete_value("teams_botframework_jwks")
+		jwks = _get_botframework_jwks()
+		matching_key = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
+
+	if not matching_key:
+		frappe.throw(_("Unable to match Microsoft Bot Framework signing key."), frappe.AuthenticationError)
+
+	public_key = jwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(matching_key))
+	claims = jwt.decode(
+		token,
+		key=public_key,
+		algorithms=["RS256"],
+		audience=(settings.bot_app_id or "").strip(),
+		issuer=BOT_ISSUER,
+	)
+
+	claim_service_url = (claims.get("serviceurl") or "").strip().rstrip("/")
+	if claim_service_url and activity_service_url:
+		if claim_service_url.lower() != activity_service_url.strip().rstrip("/").lower():
+			frappe.throw(_("Bot JWT serviceurl mismatch."), frappe.AuthenticationError)
+
+	return claims
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def messages():
+	"""Microsoft Teams Bot Framework messaging endpoint (receives chats, installs, and card clicks)."""
+	settings = get_teams_settings()
+	if not settings or settings.integration_mode != "Direct Microsoft Teams Bot":
+		frappe.throw(_("Direct Microsoft Teams Bot mode is not enabled."), frappe.ValidationError)
+
+	raw_body = frappe.request.get_data(as_text=True) if getattr(frappe.local, "request", None) else "{}"
+	activity = json.loads(raw_body or "{}")
+	service_url = (activity.get("serviceUrl") or "").strip()
+
+	if cint(settings.verify_bot_jwt):
+		auth_header = frappe.get_request_header("Authorization") or ""
+		try:
+			verify_bot_jwt_token(auth_header, settings, activity_service_url=service_url)
+		except frappe.AuthenticationError:
+			raise
+		except Exception as exc:
+			frappe.throw(_("Invalid Microsoft Bot Framework token: {0}").format(exc), frappe.AuthenticationError)
+
+	configured_tenant = (settings.bot_tenant_id or "").strip().lower()
+	activity_tenant = ((activity.get("conversation") or {}).get("tenantId") or "").strip().lower()
+	if configured_tenant and configured_tenant != "botframework.com" and activity_tenant:
+		if activity_tenant != configured_tenant:
+			frappe.throw(_("Unauthorized Microsoft tenant."), frappe.PermissionError)
+
+	return _handle_bot_activity(activity, settings)
+
+
+def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
+	sender = activity.get("from") or {}
+	conversation = activity.get("conversation") or {}
+	service_url = (activity.get("serviceUrl") or "").strip()
+	conversation_id = (conversation.get("id") or "").strip()
+	tenant_id = (conversation.get("tenantId") or "").strip()
+	aad_object_id = (sender.get("aadObjectId") or "").strip()
+	teams_user_id = (sender.get("id") or "").strip()
+	display_name = (sender.get("name") or "").strip()
+
+	resolved_email = _resolve_sender_email(sender, settings)
+
+	text = (activity.get("text") or "").strip()
+	if not resolved_email and text.lower().startswith("link ") and "@" in text:
+		resolved_email = text.split(" ", 1)[1].strip().lower()
+
+	if teams_user_id or aad_object_id:
+		_upsert_mapping(
+			email=resolved_email,
+			aad_object_id=aad_object_id,
+			teams_user_id=teams_user_id,
+			display_name=display_name,
+			conversation_id=conversation_id,
+			service_url=service_url,
+			tenant_id=tenant_id,
+		)
+
+	value = activity.get("value")
+	if isinstance(value, dict) and value.get("action") and value.get("leave_application"):
+		return _handle_card_action(
+			activity=activity,
+			value=value,
+			responder_email=resolved_email,
+			service_url=service_url,
+			conversation_id=conversation_id,
+			settings=settings,
+		)
+
+	activity_type = (activity.get("type") or "").lower()
+	if activity_type == "message" and text:
+		if resolved_email:
+			send_bot_text_reply(
+				service_url,
+				conversation_id,
+				f"Connected to ERPNext Leave Bot as {resolved_email}. You will receive Leave Approval cards here.",
+				settings,
+			)
+		else:
+			send_bot_text_reply(
+				service_url,
+				conversation_id,
+				"Hello! Could not read your email from Microsoft Graph yet. Reply with: link your.email@company.com",
+				settings,
+			)
+	elif activity_type in ("installationupdate", "conversationupdate") and activity.get("action") != "remove":
+		if resolved_email and conversation_id and service_url:
+			send_bot_text_reply(
+				service_url,
+				conversation_id,
+				f"ERPNext Leave Bot is ready for {resolved_email}.",
+				settings,
+			)
+
+	return {"ok": True}
+
+
+def _resolve_sender_email(sender: dict[str, Any], settings) -> str:
+	aad_object_id = (sender.get("aadObjectId") or "").strip()
+	teams_user_id = (sender.get("id") or "").strip()
+
+	if aad_object_id:
+		existing = frappe.db.get_value("Teams User Mapping", {"aad_object_id": aad_object_id}, "email")
+		if existing:
+			return existing.strip().lower()
+	if teams_user_id:
+		existing = frappe.db.get_value("Teams User Mapping", {"teams_user_id": teams_user_id}, "email")
+		if existing:
+			return existing.strip().lower()
+
+	if aad_object_id:
+		aad_user = lookup_aad_user(aad_object_id, settings)
+		if aad_user:
+			email = (aad_user.get("mail") or aad_user.get("userPrincipalName") or "").strip().lower()
+			if email:
+				return email
+
+	return (sender.get("email") or "").strip().lower()
+
+
+def _handle_card_action(
+	*,
+	activity: dict[str, Any],
+	value: dict[str, Any],
+	responder_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> dict[str, Any]:
+	from teams_integration.integrations.leave_approval import ACTION_TO_STATUS, execute_leave_decision
+
+	leave_name = (value.get("leave_application") or "").strip()
+	action = (value.get("action") or "").strip()
+	target_status = ACTION_TO_STATUS.get(action.lower())
+	if not target_status:
+		send_bot_text_reply(service_url, conversation_id, f"Unsupported action: {action}", settings)
+		return {"ok": False}
+
+	try:
+		result = execute_leave_decision(
+			leave_application=leave_name,
+			target_status=target_status,
+			approver_email=responder_email,
+			rejection_reason=value.get("rejection_reason"),
+			verify_secret=False,
+		)
+	except Exception as exc:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Could not {action.lower()} {leave_name}: {exc}",
+			settings,
+		)
+		return {"ok": False, "error": str(exc)}
+
+	doc = frappe.get_doc("Leave Application", leave_name)
+	reply_to_id = (activity.get("replyToId") or doc.get("custom_teams_card_activity_id") or "").strip()
+	if reply_to_id:
+		resolved_card = build_leave_resolved_card(doc, settings)
+		update_bot_adaptive_card(service_url, conversation_id, reply_to_id, resolved_card, settings)
+
+	send_bot_text_reply(service_url, conversation_id, result["message"], settings)
+	return result
+
+
+def _make_png(width: int, height: int, rgba: tuple[int, int, int, int]) -> bytes:
+	"""Create a minimal valid RGBA PNG without requiring Pillow."""
+	r, g, b, a = rgba
+	row = b"\x00" + bytes([r, g, b, a]) * width
+	raw = row * height
+
+	def chunk(tag: bytes, data: bytes) -> bytes:
+		return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+	ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+	return (
+		b"\x89PNG\r\n\x1a\n"
+		+ chunk(b"IHDR", ihdr)
+		+ chunk(b"IDAT", zlib.compress(raw))
+		+ chunk(b"IEND", b"")
+	)
+
+
+@frappe.whitelist()
+def download_teams_manifest_zip():
+	"""Download a ready-to-upload Microsoft Teams app package (.zip) for Teams Admin Center."""
+	from teams_integration.team_integration.doctype.teams_integration_settings.teams_integration_settings import (
+		download_teams_app_manifest,
+	)
+
+	manifest = download_teams_app_manifest()
+	buf = io.BytesIO()
+	with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+		zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+		zf.writestr("color.png", _make_png(192, 192, (36, 144, 239, 255)))
+		zf.writestr("outline.png", _make_png(32, 32, (255, 255, 255, 255)))
+
+	frappe.response["filename"] = "erpnext-teams-leave-bot.zip"
+	frappe.response["filecontent"] = buf.getvalue()
+	frappe.response["type"] = "download"

@@ -1,6 +1,9 @@
 # Copyright (c) 2026, Assimilate Technologies Pvt Ltd and contributors
 # For license information, please see license.txt
 
+import io
+import json
+import zipfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -12,6 +15,13 @@ from teams_integration.integrations.leave_approval import (
 	approve_leave_application,
 	process_leave_decision,
 	reject_leave_application,
+)
+from teams_integration.integrations.teams_bot import (
+	_handle_bot_activity,
+	build_employee_status_card,
+	build_leave_approval_card,
+	build_leave_resolved_card,
+	download_teams_manifest_zip,
 )
 from teams_integration.integrations.teams_notification import (
 	build_approver_payload,
@@ -33,6 +43,7 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		super().setUp()
 		self.settings = frappe.get_doc("Teams Integration Settings")
 		self.settings.enabled = 1
+		self.settings.integration_mode = "Power Automate Webhook"
 		self.settings.approver_webhook_url = "https://example.invalid/powerautomate/approver"
 		self.settings.employee_webhook_url = "https://example.invalid/powerautomate/employee"
 		self.settings.send_employee_status_notification = 1
@@ -40,9 +51,13 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		self.settings.callback_secret = "test-teams-secret-123"
 		self.settings.require_rejection_reason = 0
 		self.settings.request_timeout_seconds = 10
+		self.settings.bot_tenant_id = "11111111-1111-1111-1111-111111111111"
+		self.settings.bot_app_id = "22222222-2222-2222-2222-222222222222"
+		self.settings.bot_app_secret = "test-bot-secret"
+		self.settings.erpnext_base_url = "https://erp.example.com"
 		self.settings.save(ignore_permissions=True)
 
-	def test_approver_and_employee_payload_builders(self):
+	def test_approver_and_employee_payload_and_card_builders(self):
 		fake_doc = SimpleNamespace(
 			name="HR-LAP-2026-00001",
 			employee="HR-EMP-00001",
@@ -80,9 +95,17 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		self.assertEqual(approver_payload["total_leave_days"], 3.0)
 		self.assertEqual(approver_payload["reason"], "Personal work")
 
-		self.assertEqual(employee_payload["event"], "leave_application_status_updated")
-		self.assertEqual(employee_payload["action_source"], "Microsoft Teams")
-		self.assertEqual(employee_payload["rejection_reason"], "Sprint deadline")
+		approval_card = build_leave_approval_card(approver_payload)
+		self.assertEqual(approval_card["type"], "AdaptiveCard")
+		self.assertEqual(approval_card["actions"][0]["data"]["action"], "Approve")
+		self.assertEqual(approval_card["actions"][1]["type"], "Action.ShowCard")
+
+		resolved_card = build_leave_resolved_card(fake_doc, self.settings)
+		self.assertEqual(len(resolved_card["actions"]), 1)
+		self.assertEqual(resolved_card["actions"][0]["type"], "Action.OpenUrl")
+
+		status_card = build_employee_status_card(employee_payload)
+		self.assertEqual(status_card["type"], "AdaptiveCard")
 
 	def test_secret_validation_and_leave_approval_lifecycle(self):
 		approver_user = self._ensure_user("teams_approver@example.com", "Teams Approver", ["Leave Approver", "Employee"])
@@ -107,21 +130,18 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		leave_doc.flags.skip_teams_notification = True
 		leave_doc.insert(ignore_permissions=True)
 
-		# Invalid callback secret must fail
 		with patch("frappe.get_request_header", return_value="wrong-secret"), patch.object(
 			frappe.local, "request", object(), create=True
 		):
 			with self.assertRaises(frappe.AuthenticationError):
 				approve_leave_application(leave_doc.name, approver_email=approver_user)
 
-		# Wrong approver must fail
 		with patch("frappe.get_request_header", return_value="test-teams-secret-123"), patch.object(
 			frappe.local, "request", object(), create=True
 		):
 			with self.assertRaises(frappe.PermissionError):
 				approve_leave_application(leave_doc.name, approver_email=employee_user)
 
-		# Valid approver approves via Teams API
 		with (
 			patch("frappe.get_request_header", return_value="test-teams-secret-123"),
 			patch.object(frappe.local, "request", object(), create=True),
@@ -141,7 +161,6 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		self.assertEqual(leave_doc.custom_teams_action_by, approver_user)
 		self.assertEqual(leave_doc.custom_teams_action_source, "Microsoft Teams")
 
-		# Duplicate click returns already_processed without failing or changing state
 		with patch("frappe.get_request_header", return_value="test-teams-secret-123"), patch.object(
 			frappe.local, "request", object(), create=True
 		):
@@ -177,11 +196,9 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		leave_doc.flags.skip_teams_notification = True
 		leave_doc.insert(ignore_permissions=True)
 
-		# Test approver notification enqueue & execution
 		with patch("frappe.enqueue") as mock_enqueue:
 			on_leave_application_update(leave_doc)
 			self.assertEqual(mock_enqueue.call_count, 1)
-			# Calling again should not enqueue a duplicate notification
 			leave_doc.reload()
 			on_leave_application_update(leave_doc)
 			self.assertEqual(mock_enqueue.call_count, 1)
@@ -192,7 +209,6 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 			leave_doc.reload()
 			self.assertEqual(leave_doc.custom_teams_notification_status, "Sent")
 
-		# Missing rejection reason must fail when require_rejection_reason=1
 		with patch("frappe.get_request_header", return_value="test-teams-secret-123"), patch.object(
 			frappe.local, "request", object(), create=True
 		):
@@ -215,6 +231,87 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 			self.assertTrue(mock_post.called)
 			leave_doc.reload()
 			self.assertEqual(leave_doc.custom_teams_employee_notified, 1)
+
+	def test_direct_teams_bot_flow_and_manifest_zip(self):
+		self.settings.integration_mode = "Direct Microsoft Teams Bot"
+		self.settings.save(ignore_permissions=True)
+
+		approver_user = self._ensure_user("teams_bot_approver@example.com", "Bot Approver", ["Leave Approver", "Employee"])
+		employee_user = self._ensure_user("teams_bot_employee@example.com", "Bot Employee", ["Employee"])
+		company = self._ensure_company()
+		leave_type = self._ensure_leave_type("Teams Test Leave")
+		employee = self._ensure_employee(employee_user, approver_user, company)
+		self._ensure_leave_allocation(employee, leave_type, company)
+
+		leave_doc = frappe.get_doc(
+			{
+				"doctype": "Leave Application",
+				"employee": employee,
+				"leave_type": leave_type,
+				"from_date": add_days(nowdate(), 15),
+				"to_date": add_days(nowdate(), 15),
+				"leave_approver": approver_user,
+				"description": "Doctor appointment",
+				"status": "Open",
+			}
+		)
+		leave_doc.flags.skip_teams_notification = True
+		leave_doc.insert(ignore_permissions=True)
+
+		with patch(
+			"teams_integration.integrations.teams_notification.send_bot_adaptive_card",
+			return_value={
+				"activity_id": "act-123",
+				"conversation_id": "conv-123",
+				"service_url": "https://smba.trafficmanager.net/in/",
+			},
+		) as mock_bot_send:
+			send_leave_approval_notification(leave_doc.name)
+			self.assertTrue(mock_bot_send.called)
+			leave_doc.reload()
+			self.assertEqual(leave_doc.custom_teams_card_activity_id, "act-123")
+			self.assertEqual(leave_doc.custom_teams_notification_status, "Sent")
+
+		activity = {
+			"type": "message",
+			"serviceUrl": "https://smba.trafficmanager.net/in/",
+			"replyToId": "act-123",
+			"from": {
+				"id": "29:bot-approver-1",
+				"name": "Bot Approver",
+				"aadObjectId": "aad-approver-1",
+				"email": approver_user,
+			},
+			"conversation": {
+				"id": "conv-123",
+				"tenantId": self.settings.bot_tenant_id,
+			},
+			"value": {
+				"action": "Approve",
+				"leave_application": leave_doc.name,
+			},
+		}
+
+		with (
+			patch("teams_integration.integrations.teams_bot.update_bot_adaptive_card") as mock_update_card,
+			patch("teams_integration.integrations.teams_bot.send_bot_text_reply") as mock_reply,
+			patch("frappe.enqueue"),
+		):
+			result = _handle_bot_activity(activity, self.settings)
+
+		self.assertTrue(result["ok"])
+		self.assertEqual(result["status"], "Approved")
+		self.assertTrue(mock_update_card.called)
+		self.assertTrue(mock_reply.called)
+		self.assertTrue(frappe.db.exists("Teams User Mapping", {"email": approver_user}))
+
+		download_teams_manifest_zip()
+		with zipfile.ZipFile(io.BytesIO(frappe.response["filecontent"]), "r") as zf:
+			self.assertIn("manifest.json", zf.namelist())
+			self.assertIn("color.png", zf.namelist())
+			self.assertIn("outline.png", zf.namelist())
+			manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+			self.assertEqual(manifest["id"], self.settings.bot_app_id)
 
 	def _ensure_user(self, email: str, first_name: str, roles: list[str]) -> str:
 		if not frappe.db.exists("User", email):
