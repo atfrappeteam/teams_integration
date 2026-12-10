@@ -17,11 +17,13 @@ from teams_integration.integrations.leave_approval import (
 	reject_leave_application,
 )
 from teams_integration.integrations.teams_bot import (
+	BOT_ENDPOINT_PATH,
 	_handle_bot_activity,
 	build_employee_status_card,
 	build_leave_approval_card,
 	build_leave_resolved_card,
 	download_teams_manifest_zip,
+	validate_bot_auth_hook,
 )
 from teams_integration.integrations.teams_notification import (
 	build_approver_payload,
@@ -312,6 +314,58 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 			self.assertIn("outline.png", zf.namelist())
 			manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
 			self.assertEqual(manifest["id"], self.settings.bot_app_id)
+
+	def test_bot_auth_hook_handles_bearer_jwt_before_oauth_rejection(self):
+		from frappe.auth import validate_auth
+
+		self.settings.integration_mode = "Direct Microsoft Teams Bot"
+		self.settings.verify_bot_jwt = 1
+		self.settings.save(ignore_permissions=True)
+
+		payload_bytes = json.dumps({"type": "message", "serviceUrl": "https://smba.trafficmanager.net/in/"}).encode()
+		fake_request = SimpleNamespace(
+			path=BOT_ENDPOINT_PATH,
+			method="POST",
+			url=f"https://erp.example.com{BOT_ENDPOINT_PATH}",
+			headers={"Authorization": "Bearer fake-ms-bot-jwt"},
+			content_type="application/json",
+			get_data=lambda as_text=False: payload_bytes.decode() if as_text else payload_bytes,
+		)
+
+		original_user = frappe.session.user
+		try:
+			frappe.set_user("Guest")
+			with (
+				patch.object(frappe.local, "request", fake_request, create=True),
+				patch("frappe.get_request_header", return_value="Bearer fake-ms-bot-jwt"),
+				patch(
+					"teams_integration.integrations.teams_bot.verify_bot_jwt_token",
+					return_value={"aud": self.settings.bot_app_id},
+				) as mock_verify,
+			):
+				validate_auth()
+				self.assertTrue(mock_verify.called)
+				self.assertTrue(getattr(frappe.local, "teams_bot_jwt_verified", False))
+				self.assertEqual(frappe.session.user, "Administrator")
+
+			frappe.set_user("Guest")
+			frappe.local.teams_bot_jwt_verified = False
+			with (
+				patch.object(frappe.local, "request", fake_request, create=True),
+				patch("frappe.get_request_header", return_value="Bearer bad-jwt"),
+				patch(
+					"teams_integration.integrations.teams_bot.verify_bot_jwt_token",
+					side_effect=frappe.AuthenticationError("Invalid signature"),
+				),
+				patch("frappe.log_error") as mock_log_error,
+			):
+				with self.assertRaises(frappe.AuthenticationError):
+					validate_bot_auth_hook()
+				self.assertTrue(mock_log_error.called)
+				self.assertEqual(frappe.session.user, "Guest")
+		finally:
+			frappe.set_user(original_user)
+			frappe.local.teams_bot_jwt_verified = False
 
 	def _ensure_user(self, email: str, first_name: str, roles: list[str]) -> str:
 		if not frappe.db.exists("User", email):

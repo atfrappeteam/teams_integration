@@ -11,6 +11,10 @@ after_install = "teams_integration.setup.after_install"
 after_migrate = "teams_integration.setup.after_migrate"
 before_uninstall = "teams_integration.setup.before_uninstall"
 
+auth_hooks = [
+	"teams_integration.integrations.teams_bot.validate_bot_auth_hook",
+]
+
 doc_events = {
 	"Leave Application": {
 		"on_update": "teams_integration.integrations.teams_notification.on_leave_application_update",

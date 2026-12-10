@@ -22,6 +22,7 @@ from teams_integration.integrations.power_automate import get_erpnext_base_url, 
 BOT_OPENID_CONFIG_URL = "https://login.botframework.com/v1/.well-known/openidconfiguration"
 BOT_ISSUER = "https://api.botframework.com"
 DEFAULT_SERVICE_URL = "https://smba.trafficmanager.net/in/"
+BOT_ENDPOINT_PATH = "/api/method/teams_integration.integrations.teams_bot.messages"
 
 
 def _get_bot_secret() -> str:
@@ -346,12 +347,17 @@ def send_bot_text_reply(service_url: str, conversation_id: str, text: str, setti
 
 	normalized_url = service_url.rstrip("/") + "/"
 	token = get_bot_access_token(settings)
-	requests.post(
+	resp = requests.post(
 		f"{normalized_url}v3/conversations/{quote(conversation_id, safe='')}/activities",
 		headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
 		json={"type": "message", "text": text},
 		timeout=cint(settings.request_timeout_seconds) or 15,
 	)
+	if not (200 <= resp.status_code < 300):
+		frappe.log_error(
+			title="Teams Bot Text Reply Warning",
+			message=f"Conversation {conversation_id}: HTTP {resp.status_code} - {resp.text[:500]}",
+		)
 
 
 def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
@@ -576,6 +582,47 @@ def verify_bot_jwt_token(auth_header: str, settings, activity_service_url: str =
 	return claims
 
 
+def validate_bot_auth_hook() -> None:
+	"""Validate Microsoft Bot Framework Bearer JWT before Frappe's OAuth check rejects it."""
+	req = getattr(frappe.local, "request", None)
+	if not req or (req.path or "").rstrip("/") != BOT_ENDPOINT_PATH:
+		return
+	if (req.method or "").upper() != "POST":
+		return
+
+	auth_header = frappe.get_request_header("Authorization") or ""
+	if not auth_header.lower().startswith("bearer "):
+		return
+
+	settings = get_teams_settings()
+	if not settings or settings.integration_mode != "Direct Microsoft Teams Bot":
+		return
+
+	if cint(settings.verify_bot_jwt):
+		raw_body = req.get_data(as_text=True) or "{}"
+		try:
+			activity = json.loads(raw_body)
+		except Exception:
+			activity = {}
+		service_url = (activity.get("serviceUrl") or "").strip()
+		try:
+			claims = verify_bot_jwt_token(auth_header, settings, activity_service_url=service_url)
+		except Exception as exc:
+			frappe.log_error(
+				title="Teams Bot JWT Auth Failed",
+				message=f"{exc}\n\n{frappe.get_traceback()}",
+			)
+			raise frappe.AuthenticationError(_("Invalid Microsoft Bot Framework token: {0}").format(exc))
+		frappe.local.teams_bot_jwt_claims = claims
+		frappe.local.teams_bot_jwt_verified = True
+	else:
+		frappe.local.teams_bot_jwt_verified = True
+
+	form_dict = frappe.local.form_dict
+	frappe.set_user("Administrator")
+	frappe.local.form_dict = form_dict
+
+
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def messages():
 	"""Microsoft Teams Bot Framework messaging endpoint (receives chats, installs, and card clicks)."""
@@ -587,7 +634,7 @@ def messages():
 	activity = json.loads(raw_body or "{}")
 	service_url = (activity.get("serviceUrl") or "").strip()
 
-	if cint(settings.verify_bot_jwt):
+	if cint(settings.verify_bot_jwt) and not getattr(frappe.local, "teams_bot_jwt_verified", False):
 		auth_header = frappe.get_request_header("Authorization") or ""
 		try:
 			verify_bot_jwt_token(auth_header, settings, activity_service_url=service_url)
