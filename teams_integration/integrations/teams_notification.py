@@ -540,6 +540,7 @@ def build_expense_claim_employee_status_payload(doc, settings, employee_email: s
 		"total_claimed_amount": flt(doc.total_claimed_amount),
 		"total_sanctioned_amount": flt(doc.total_sanctioned_amount),
 		"grand_total": flt(doc.grand_total),
+		"expense_items_summary": _format_expense_items_summary(doc),
 		"status": doc.status,
 		"approval_status": doc.approval_status,
 		"expense_approver": doc.expense_approver or "",

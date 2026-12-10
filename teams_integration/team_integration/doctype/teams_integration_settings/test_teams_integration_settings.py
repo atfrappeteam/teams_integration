@@ -439,10 +439,16 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		resolved_card = build_expense_claim_resolved_card(fake_claim, self.settings)
 		self.assertEqual(len(resolved_card["actions"]), 1)
 		self.assertEqual(resolved_card["actions"][0]["type"], "Action.OpenUrl")
+		self.assertTrue(
+			any(f["title"] == "Expenses:" and "Travel (1500.0)" in f["value"] for f in resolved_card["body"][2]["facts"])
+		)
 
 		employee_payload["approval_status"] = "Rejected"
 		status_card = build_expense_claim_employee_status_card(employee_payload)
 		self.assertEqual(status_card["type"], "AdaptiveCard")
+		self.assertTrue(
+			any(f["title"] == "Expenses:" and "Travel (1500.0)" in f["value"] for f in status_card["body"][2]["facts"])
+		)
 
 	def test_expense_claim_bot_approval_and_rejection_lifecycle(self):
 		self.settings.integration_mode = "Direct Microsoft Teams Bot"

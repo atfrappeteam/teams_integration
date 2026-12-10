@@ -564,6 +564,16 @@ def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]
 	)
 
 
+def _format_doc_expense_summary(doc, limit: int = 5) -> str:
+	rows = doc.get("expenses") or []
+	if not rows:
+		return "-"
+	parts = [f"{r.expense_type} ({flt(r.amount)})" for r in rows[:limit] if getattr(r, "expense_type", None)]
+	if len(rows) > limit:
+		parts.append(f"+{len(rows) - limit} more")
+	return ", ".join(parts) or "-"
+
+
 def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 	"""Build an Adaptive Card replacing Approve/Reject buttons with the recorded Expense Claim decision."""
 	base_url = get_erpnext_base_url(settings)
@@ -578,6 +588,7 @@ def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 		{"title": "Posting Date:", "value": formatdate(doc.posting_date, "dd-MMM-yyyy")},
 		{"title": "Claimed Amount:", "value": str(flt(doc.total_claimed_amount))},
 		{"title": "Sanctioned Amount:", "value": str(flt(doc.total_sanctioned_amount))},
+		{"title": "Expenses:", "value": _format_doc_expense_summary(doc)},
 		{"title": "Approval Status:", "value": decision},
 		{"title": "Reviewed By:", "value": action_by_name},
 	]
@@ -610,6 +621,7 @@ def build_expense_claim_employee_status_card(payload: dict[str, Any]) -> dict[st
 		{"title": "Posting Date:", "value": payload["posting_date_formatted"]},
 		{"title": "Claimed Amount:", "value": f"{prefix}{payload['total_claimed_amount']}"},
 		{"title": "Sanctioned Amount:", "value": f"{prefix}{payload['total_sanctioned_amount']}"},
+		{"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"},
 		{"title": "Approval Status:", "value": decision},
 		{"title": "Reviewed By:", "value": payload.get("expense_approver_name") or payload.get("action_by") or "-"},
 	]
