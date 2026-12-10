@@ -11,6 +11,9 @@ from teams_integration.integrations.power_automate import (
 )
 from teams_integration.integrations.teams_bot import (
 	build_employee_status_card,
+	build_expense_claim_approval_card,
+	build_expense_claim_employee_status_card,
+	build_expense_claim_resolved_card,
 	build_leave_approval_card,
 	build_leave_resolved_card,
 	send_bot_adaptive_card,
@@ -64,6 +67,68 @@ def _is_employee_delivery_configured(settings) -> bool:
 	return bool((settings.employee_webhook_url or "").strip())
 
 
+def _enqueue_approver_notification(doc, approver: str, job_method: str, doc_kwarg: str) -> None:
+	settings = get_teams_settings()
+	if not _is_approver_delivery_configured(settings):
+		return
+
+	already_sent = cint(doc.get("custom_teams_notification_sent"))
+	notified_approver = (doc.get("custom_teams_notified_approver") or "").strip()
+	if already_sent and notified_approver == approver:
+		return
+
+	request_key = f"teams_notified:{doc.doctype}:{doc.name}:{approver}"
+	if getattr(frappe.local, request_key, False):
+		return
+	setattr(frappe.local, request_key, True)
+
+	_set_doc_fields(
+		doc.doctype,
+		doc.name,
+		{
+			"custom_teams_notification_sent": 1,
+			"custom_teams_notification_status": "Queued",
+			"custom_teams_notified_approver": approver,
+		},
+	)
+
+	frappe.enqueue(
+		job_method,
+		queue="short",
+		enqueue_after_commit=True,
+		**{doc_kwarg: doc.name},
+	)
+
+
+def _enqueue_submit_notifications(doc, sync_method: str, employee_method: str, doc_kwarg: str) -> None:
+	settings = get_teams_settings()
+	if not settings:
+		return
+
+	if (
+		(settings.integration_mode or "Direct Microsoft Teams Bot") == "Direct Microsoft Teams Bot"
+		and doc.get("custom_teams_card_activity_id")
+		and doc.get("custom_teams_action_source") != "Microsoft Teams"
+	):
+		frappe.enqueue(
+			sync_method,
+			queue="short",
+			enqueue_after_commit=True,
+			**{doc_kwarg: doc.name},
+		)
+
+	if cint(doc.get("custom_teams_employee_notified")):
+		return
+
+	if _is_employee_delivery_configured(settings):
+		frappe.enqueue(
+			employee_method,
+			queue="short",
+			enqueue_after_commit=True,
+			**{doc_kwarg: doc.name},
+		)
+
+
 def on_leave_application_update(doc, method=None):
 	"""Enqueue a Teams approval card when an Open Leave Application needs approver notification."""
 	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
@@ -73,34 +138,11 @@ def on_leave_application_update(doc, method=None):
 	if doc.docstatus != 0 or doc.status != "Open" or not doc.leave_approver:
 		return
 
-	settings = get_teams_settings()
-	if not _is_approver_delivery_configured(settings):
-		return
-
-	already_sent = cint(doc.get("custom_teams_notification_sent"))
-	notified_approver = (doc.get("custom_teams_notified_approver") or "").strip()
-	if already_sent and notified_approver == doc.leave_approver:
-		return
-
-	request_key = f"teams_notified:{doc.name}:{doc.leave_approver}"
-	if getattr(frappe.local, request_key, False):
-		return
-	setattr(frappe.local, request_key, True)
-
-	_set_leave_fields(
-		doc.name,
-		{
-			"custom_teams_notification_sent": 1,
-			"custom_teams_notification_status": "Queued",
-			"custom_teams_notified_approver": doc.leave_approver,
-		},
-	)
-
-	frappe.enqueue(
+	_enqueue_approver_notification(
+		doc,
+		doc.leave_approver,
 		"teams_integration.integrations.teams_notification.send_leave_approval_notification",
-		queue="short",
-		enqueue_after_commit=True,
-		leave_application=doc.name,
+		"leave_application",
 	)
 
 
@@ -113,72 +155,95 @@ def on_leave_application_submit(doc, method=None):
 	if doc.docstatus != 1 or doc.status not in ("Approved", "Rejected"):
 		return
 
-	settings = get_teams_settings()
-	if not settings:
+	_enqueue_submit_notifications(
+		doc,
+		"teams_integration.integrations.teams_notification.sync_resolved_bot_card",
+		"teams_integration.integrations.teams_notification.send_employee_status_notification",
+		"leave_application",
+	)
+
+
+def on_expense_claim_update(doc, method=None):
+	"""Enqueue a Teams approval card when a Draft Expense Claim needs approver notification."""
+	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
+		return
+	if getattr(doc.flags, "skip_teams_notification", False):
+		return
+	if doc.docstatus != 0 or doc.approval_status != "Draft" or not doc.expense_approver:
 		return
 
-	if (
-		(settings.integration_mode or "Direct Microsoft Teams Bot") == "Direct Microsoft Teams Bot"
-		and doc.get("custom_teams_card_activity_id")
-		and doc.get("custom_teams_action_source") != "Microsoft Teams"
-	):
-		frappe.enqueue(
-			"teams_integration.integrations.teams_notification.sync_resolved_bot_card",
-			queue="short",
-			enqueue_after_commit=True,
-			leave_application=doc.name,
-		)
+	_enqueue_approver_notification(
+		doc,
+		doc.expense_approver,
+		"teams_integration.integrations.teams_notification.send_expense_claim_approval_notification",
+		"expense_claim",
+	)
 
-	if cint(doc.get("custom_teams_employee_notified")):
+
+def on_expense_claim_submit(doc, method=None):
+	"""Notify employee and resolve any open Teams Bot card when Expense Claim is Approved or Rejected."""
+	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
+		return
+	if getattr(doc.flags, "skip_teams_notification", False):
+		return
+	if doc.docstatus != 1 or doc.approval_status not in ("Approved", "Rejected"):
 		return
 
-	if _is_employee_delivery_configured(settings):
-		frappe.enqueue(
-			"teams_integration.integrations.teams_notification.send_employee_status_notification",
-			queue="short",
-			enqueue_after_commit=True,
-			leave_application=doc.name,
-		)
+	_enqueue_submit_notifications(
+		doc,
+		"teams_integration.integrations.teams_notification.sync_resolved_expense_claim_bot_card",
+		"teams_integration.integrations.teams_notification.send_expense_claim_employee_status_notification",
+		"expense_claim",
+	)
 
 
-def sync_resolved_bot_card(leave_application: str):
-	"""Background job: update the original Teams Bot card when approved/rejected directly in ERPNext."""
+def _sync_resolved_doc_bot_card(doctype: str, name: str, card_builder) -> None:
 	settings = get_teams_settings()
 	if not settings or (settings.integration_mode or "") != "Direct Microsoft Teams Bot":
 		return
 
-	doc = frappe.get_doc("Leave Application", leave_application)
+	doc = frappe.get_doc(doctype, name)
 	activity_id = doc.get("custom_teams_card_activity_id")
 	conversation_id = doc.get("custom_teams_card_conversation_id")
 	service_url = doc.get("custom_teams_card_service_url")
 	if not (activity_id and conversation_id and service_url):
 		return
 
-	card = build_leave_resolved_card(doc, settings)
+	card = card_builder(doc, settings)
 	update_bot_adaptive_card(service_url, conversation_id, activity_id, card, settings)
 
 
-def send_leave_approval_notification(leave_application: str):
-	"""Background job: send pending Leave Application card to Teams Bot or Power Automate."""
+def sync_resolved_bot_card(leave_application: str):
+	"""Background job: update the original Teams Bot card when approved/rejected directly in ERPNext."""
+	_sync_resolved_doc_bot_card("Leave Application", leave_application, build_leave_resolved_card)
+
+
+def sync_resolved_expense_claim_bot_card(expense_claim: str):
+	"""Background job: update the original Expense Claim Teams Bot card when resolved directly in ERPNext."""
+	_sync_resolved_doc_bot_card("Expense Claim", expense_claim, build_expense_claim_resolved_card)
+
+
+def _send_approver_notification(
+	*,
+	doc,
+	approver_user: str,
+	approver_email: str,
+	payload: dict,
+	card_builder,
+	summary_text: str,
+	error_title: str,
+) -> None:
 	settings = get_teams_settings()
-	if not _is_approver_delivery_configured(settings):
-		return
-
-	doc = frappe.get_doc("Leave Application", leave_application)
-	if doc.docstatus != 0 or doc.status != "Open" or not doc.leave_approver:
-		return
-
-	payload = build_approver_payload(doc, settings)
 	extra_fields: dict = {}
 
 	try:
 		if (settings.integration_mode or "Direct Microsoft Teams Bot") == "Direct Microsoft Teams Bot":
-			card = build_leave_approval_card(payload)
+			card = card_builder(payload)
 			delivery = send_bot_adaptive_card(
-				payload["leave_approver_email"],
+				approver_email,
 				card,
 				settings,
-				summary_text=f"Leave Approval Request: {doc.employee_name} ({doc.name})",
+				summary_text=summary_text,
 			)
 			extra_fields = {
 				"custom_teams_card_activity_id": delivery.get("activity_id", ""),
@@ -192,29 +257,104 @@ def send_leave_approval_notification(leave_application: str):
 				timeout=cint(settings.request_timeout_seconds) or 15,
 			)
 	except Exception:
-		_set_leave_fields(
+		_set_doc_fields(
+			doc.doctype,
 			doc.name,
 			{
 				"custom_teams_notification_sent": 0,
 				"custom_teams_notification_status": "Failed",
 			},
 		)
-		frappe.log_error(
-			title=f"Teams Leave Approval Notification Failed ({doc.name})",
-			message=frappe.get_traceback(),
-		)
+		frappe.log_error(title=error_title, message=frappe.get_traceback())
 		return
 
-	_set_leave_fields(
+	_set_doc_fields(
+		doc.doctype,
 		doc.name,
 		{
 			"custom_teams_notification_sent": 1,
 			"custom_teams_notification_status": "Sent",
-			"custom_teams_notified_approver": doc.leave_approver,
+			"custom_teams_notified_approver": approver_user,
 			"custom_teams_notified_on": now_datetime(),
 			**extra_fields,
 		},
 	)
+
+
+def send_leave_approval_notification(leave_application: str):
+	"""Background job: send pending Leave Application card to Teams Bot or Power Automate."""
+	settings = get_teams_settings()
+	if not _is_approver_delivery_configured(settings):
+		return
+
+	doc = frappe.get_doc("Leave Application", leave_application)
+	if doc.docstatus != 0 or doc.status != "Open" or not doc.leave_approver:
+		return
+
+	payload = build_approver_payload(doc, settings)
+	_send_approver_notification(
+		doc=doc,
+		approver_user=doc.leave_approver,
+		approver_email=payload["leave_approver_email"],
+		payload=payload,
+		card_builder=build_leave_approval_card,
+		summary_text=f"Leave Approval Request: {doc.employee_name} ({doc.name})",
+		error_title=f"Teams Leave Approval Notification Failed ({doc.name})",
+	)
+
+
+def send_expense_claim_approval_notification(expense_claim: str):
+	"""Background job: send pending Expense Claim card to Teams Bot or Power Automate."""
+	settings = get_teams_settings()
+	if not _is_approver_delivery_configured(settings):
+		return
+
+	doc = frappe.get_doc("Expense Claim", expense_claim)
+	if doc.docstatus != 0 or doc.approval_status != "Draft" or not doc.expense_approver:
+		return
+
+	payload = build_expense_claim_approver_payload(doc, settings)
+	_send_approver_notification(
+		doc=doc,
+		approver_user=doc.expense_approver,
+		approver_email=payload["expense_approver_email"],
+		payload=payload,
+		card_builder=build_expense_claim_approval_card,
+		summary_text=f"Expense Claim Approval Request: {doc.employee_name} ({doc.name})",
+		error_title=f"Teams Expense Claim Approval Notification Failed ({doc.name})",
+	)
+
+
+def _send_employee_notification(
+	*,
+	doc,
+	employee_email: str,
+	payload: dict,
+	card_builder,
+	summary_text: str,
+	error_title: str,
+) -> None:
+	settings = get_teams_settings()
+	try:
+		if (settings.integration_mode or "Direct Microsoft Teams Bot") == "Direct Microsoft Teams Bot":
+			card = card_builder(payload)
+			send_bot_adaptive_card(
+				employee_email,
+				card,
+				settings,
+				summary_text=summary_text,
+			)
+		else:
+			post_to_power_automate(
+				settings.employee_webhook_url,
+				payload,
+				timeout=cint(settings.request_timeout_seconds) or 15,
+			)
+	except Exception:
+		frappe.log_error(title=error_title, message=frappe.get_traceback())
+		return
+
+	_set_doc_fields(doc.doctype, doc.name, {"custom_teams_employee_notified": 1})
 
 
 def send_employee_status_notification(leave_application: str):
@@ -232,29 +372,39 @@ def send_employee_status_notification(leave_application: str):
 		return
 
 	payload = build_employee_status_payload(doc, settings, employee_email=employee_email)
-	try:
-		if (settings.integration_mode or "Direct Microsoft Teams Bot") == "Direct Microsoft Teams Bot":
-			card = build_employee_status_card(payload)
-			send_bot_adaptive_card(
-				employee_email,
-				card,
-				settings,
-				summary_text=f"Leave Application {doc.status}: {doc.name}",
-			)
-		else:
-			post_to_power_automate(
-				settings.employee_webhook_url,
-				payload,
-				timeout=cint(settings.request_timeout_seconds) or 15,
-			)
-	except Exception:
-		frappe.log_error(
-			title=f"Teams Employee Leave Status Notification Failed ({doc.name})",
-			message=frappe.get_traceback(),
-		)
+	_send_employee_notification(
+		doc=doc,
+		employee_email=employee_email,
+		payload=payload,
+		card_builder=build_employee_status_card,
+		summary_text=f"Leave Application {doc.status}: {doc.name}",
+		error_title=f"Teams Employee Leave Status Notification Failed ({doc.name})",
+	)
+
+
+def send_expense_claim_employee_status_notification(expense_claim: str):
+	"""Background job: notify the employee via Teams Bot or Power Automate when Expense Claim is Approved/Rejected."""
+	settings = get_teams_settings()
+	if not _is_employee_delivery_configured(settings):
 		return
 
-	_set_leave_fields(doc.name, {"custom_teams_employee_notified": 1})
+	doc = frappe.get_doc("Expense Claim", expense_claim)
+	if doc.docstatus != 1 or doc.approval_status not in ("Approved", "Rejected"):
+		return
+
+	employee_email = resolve_employee_teams_email(doc.employee)
+	if not employee_email:
+		return
+
+	payload = build_expense_claim_employee_status_payload(doc, settings, employee_email=employee_email)
+	_send_employee_notification(
+		doc=doc,
+		employee_email=employee_email,
+		payload=payload,
+		card_builder=build_expense_claim_employee_status_card,
+		summary_text=f"Expense Claim {doc.approval_status}: {doc.name}",
+		error_title=f"Teams Employee Expense Claim Status Notification Failed ({doc.name})",
+	)
 
 
 def build_approver_payload(doc, settings) -> dict:
@@ -320,9 +470,94 @@ def build_employee_status_payload(doc, settings, employee_email: str | None = No
 	}
 
 
-def _set_leave_fields(name: str, values: dict):
-	"""Update tracking custom fields safely if they exist on Leave Application."""
-	meta = frappe.get_meta("Leave Application")
+def _format_expense_items_summary(doc, limit: int = 5) -> str:
+	rows = doc.get("expenses") or []
+	if not rows:
+		return "-"
+	parts = [f"{r.expense_type} ({flt(r.amount)})" for r in rows[:limit] if r.expense_type]
+	if len(rows) > limit:
+		parts.append(f"+{len(rows) - limit} more")
+	return ", ".join(parts) or "-"
+
+
+def build_expense_claim_approver_payload(doc, settings) -> dict:
+	"""Build JSON payload for the Expense Claim Approver Adaptive Card."""
+	base_url = get_erpnext_base_url(settings)
+	approver_email = resolve_user_email(doc.expense_approver)
+	employee_email = resolve_employee_teams_email(doc.employee)
+	currency = (
+		frappe.get_cached_value("Company", doc.company, "default_currency") if doc.company else ""
+	) or ""
+
+	return {
+		"event": "expense_claim_pending",
+		"doctype": "Expense Claim",
+		"expense_claim": doc.name,
+		"expense_claim_url": f"{base_url}/app/expense-claim/{doc.name}",
+		"employee": doc.employee,
+		"employee_name": doc.employee_name or doc.employee,
+		"employee_email": employee_email,
+		"department": doc.department or "",
+		"company": doc.company or "",
+		"currency": currency,
+		"posting_date": str(doc.posting_date) if doc.posting_date else "",
+		"posting_date_formatted": formatdate(doc.posting_date, "dd-MMM-yyyy") if doc.posting_date else "-",
+		"total_claimed_amount": flt(doc.total_claimed_amount),
+		"total_sanctioned_amount": flt(doc.total_sanctioned_amount),
+		"total_taxes_and_charges": flt(doc.total_taxes_and_charges),
+		"total_advance_amount": flt(doc.total_advance_amount),
+		"grand_total": flt(doc.grand_total),
+		"expense_items_summary": _format_expense_items_summary(doc),
+		"remark": (doc.remark or "").strip() or "No remarks provided",
+		"status": doc.status,
+		"approval_status": doc.approval_status,
+		"expense_approver": doc.expense_approver,
+		"expense_approver_email": approver_email,
+		"expense_approver_name": get_fullname(doc.expense_approver),
+		"require_rejection_reason": cint(settings.require_rejection_reason),
+	}
+
+
+def build_expense_claim_employee_status_payload(doc, settings, employee_email: str | None = None) -> dict:
+	"""Build JSON payload to notify the employee of Expense Claim approval/rejection."""
+	base_url = get_erpnext_base_url(settings)
+	resolved_employee_email = employee_email or resolve_employee_teams_email(doc.employee)
+	currency = (
+		frappe.get_cached_value("Company", doc.company, "default_currency") if doc.company else ""
+	) or ""
+
+	return {
+		"event": "expense_claim_status_updated",
+		"doctype": "Expense Claim",
+		"expense_claim": doc.name,
+		"expense_claim_url": f"{base_url}/app/expense-claim/{doc.name}",
+		"employee": doc.employee,
+		"employee_name": doc.employee_name or doc.employee,
+		"employee_email": resolved_employee_email,
+		"currency": currency,
+		"posting_date": str(doc.posting_date) if doc.posting_date else "",
+		"posting_date_formatted": formatdate(doc.posting_date, "dd-MMM-yyyy") if doc.posting_date else "-",
+		"total_claimed_amount": flt(doc.total_claimed_amount),
+		"total_sanctioned_amount": flt(doc.total_sanctioned_amount),
+		"grand_total": flt(doc.grand_total),
+		"status": doc.status,
+		"approval_status": doc.approval_status,
+		"expense_approver": doc.expense_approver or "",
+		"expense_approver_email": resolve_user_email(doc.expense_approver),
+		"expense_approver_name": get_fullname(doc.expense_approver) if doc.expense_approver else "",
+		"action_by": doc.get("custom_teams_action_by") or doc.modified_by or "",
+		"action_source": doc.get("custom_teams_action_source") or "ERPNext",
+		"rejection_reason": (doc.get("custom_teams_rejection_reason") or "").strip(),
+	}
+
+
+def _set_doc_fields(doctype: str, name: str, values: dict):
+	"""Update tracking custom fields safely if they exist on the target DocType."""
+	meta = frappe.get_meta(doctype)
 	filtered = {k: v for k, v in values.items() if meta.has_field(k)}
 	if filtered:
-		frappe.db.set_value("Leave Application", name, filtered, update_modified=False)
+		frappe.db.set_value(doctype, name, filtered, update_modified=False)
+
+
+def _set_leave_fields(name: str, values: dict):
+	_set_doc_fields("Leave Application", name, values)

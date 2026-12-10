@@ -11,6 +11,11 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, getdate, nowdate
 
+from teams_integration.integrations.expense_claim_approval import (
+	execute_expense_claim_decision,
+	process_expense_claim_decision,
+	reject_expense_claim,
+)
 from teams_integration.integrations.leave_approval import (
 	approve_leave_application,
 	process_leave_decision,
@@ -20,6 +25,9 @@ from teams_integration.integrations.teams_bot import (
 	BOT_ENDPOINT_PATH,
 	_handle_bot_activity,
 	build_employee_status_card,
+	build_expense_claim_approval_card,
+	build_expense_claim_employee_status_card,
+	build_expense_claim_resolved_card,
 	build_leave_approval_card,
 	build_leave_resolved_card,
 	download_teams_manifest_zip,
@@ -28,8 +36,13 @@ from teams_integration.integrations.teams_bot import (
 from teams_integration.integrations.teams_notification import (
 	build_approver_payload,
 	build_employee_status_payload,
+	build_expense_claim_approver_payload,
+	build_expense_claim_employee_status_payload,
+	on_expense_claim_update,
 	on_leave_application_update,
 	send_employee_status_notification,
+	send_expense_claim_approval_notification,
+	send_expense_claim_employee_status_notification,
 	send_leave_approval_notification,
 )
 from teams_integration.setup import ensure_custom_fields
@@ -367,6 +380,242 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 			frappe.set_user(original_user)
 			frappe.local.teams_bot_jwt_verified = False
 
+	def test_expense_claim_payload_and_card_builders(self):
+		expense_meta = frappe.get_meta("Expense Claim")
+		for fieldname in (
+			"custom_teams_notification_sent",
+			"custom_teams_notification_status",
+			"custom_teams_notified_approver",
+			"custom_teams_action_by",
+			"custom_teams_rejection_reason",
+			"custom_teams_card_activity_id",
+		):
+			self.assertTrue(expense_meta.has_field(fieldname), f"Missing custom field {fieldname} on Expense Claim")
+
+		fake_claim = SimpleNamespace(
+			name="HR-EXP-2026-00001",
+			employee="HR-EMP-00001",
+			employee_name="Rahul Kulkarni",
+			department="Engineering",
+			company="",
+			posting_date=getdate("2026-12-10"),
+			total_claimed_amount=1500.0,
+			total_sanctioned_amount=1500.0,
+			total_taxes_and_charges=0.0,
+			total_advance_amount=0.0,
+			grand_total=1500.0,
+			remark="Client visit travel",
+			status="Draft",
+			approval_status="Draft",
+			expense_approver="Administrator",
+			modified_by="Administrator",
+			expenses=[SimpleNamespace(expense_type="Travel", amount=1500.0)],
+			get=lambda key, default=None: {
+				"expenses": [SimpleNamespace(expense_type="Travel", amount=1500.0)],
+				"custom_teams_action_by": "Administrator",
+				"custom_teams_rejection_reason": "Missing receipt",
+			}.get(key, default),
+		)
+
+		with (
+			patch("teams_integration.integrations.teams_notification.resolve_user_email", return_value="approver@example.com"),
+			patch("teams_integration.integrations.teams_notification.resolve_employee_teams_email", return_value="rahul@example.com"),
+		):
+			approver_payload = build_expense_claim_approver_payload(fake_claim, self.settings)
+			employee_payload = build_expense_claim_employee_status_payload(fake_claim, self.settings)
+
+		self.assertEqual(approver_payload["event"], "expense_claim_pending")
+		self.assertEqual(approver_payload["expense_claim"], "HR-EXP-2026-00001")
+		self.assertEqual(approver_payload["expense_approver_email"], "approver@example.com")
+		self.assertEqual(approver_payload["expense_items_summary"], "Travel (1500.0)")
+
+		approval_card = build_expense_claim_approval_card(approver_payload)
+		self.assertEqual(approval_card["type"], "AdaptiveCard")
+		self.assertEqual(approval_card["actions"][0]["data"]["action"], "Approve")
+		self.assertEqual(approval_card["actions"][0]["data"]["expense_claim"], "HR-EXP-2026-00001")
+		self.assertEqual(approval_card["actions"][1]["type"], "Action.ShowCard")
+
+		fake_claim.approval_status = "Approved"
+		resolved_card = build_expense_claim_resolved_card(fake_claim, self.settings)
+		self.assertEqual(len(resolved_card["actions"]), 1)
+		self.assertEqual(resolved_card["actions"][0]["type"], "Action.OpenUrl")
+
+		employee_payload["approval_status"] = "Rejected"
+		status_card = build_expense_claim_employee_status_card(employee_payload)
+		self.assertEqual(status_card["type"], "AdaptiveCard")
+
+	def test_expense_claim_bot_approval_and_rejection_lifecycle(self):
+		self.settings.integration_mode = "Direct Microsoft Teams Bot"
+		self.settings.require_rejection_reason = 1
+		self.settings.save(ignore_permissions=True)
+
+		approver_user = self._ensure_user("teams_exp_approver@example.com", "Exp Approver", ["Expense Approver", "Employee"])
+		other_user = self._ensure_user("teams_exp_other@example.com", "Exp Other", ["Employee"])
+		employee = frappe.db.get_value("Employee", {"status": "Active"}, "name")
+		if not employee:
+			company = self._ensure_company()
+			employee = self._ensure_employee(other_user, approver_user, company)
+		else:
+			company = frappe.db.get_value("Employee", employee, "company") or self._ensure_company()
+
+		expense_type, payable_account, cost_center = self._ensure_expense_claim_accounts(company)
+
+		claim_approve = frappe.get_doc(
+			{
+				"doctype": "Expense Claim",
+				"employee": employee,
+				"company": company,
+				"posting_date": nowdate(),
+				"expense_approver": approver_user,
+				"payable_account": payable_account,
+				"cost_center": cost_center,
+				"remark": "Hotel stay",
+				"expenses": [
+					{
+						"expense_date": nowdate(),
+						"expense_type": expense_type,
+						"amount": 500,
+						"sanctioned_amount": 0,
+						"cost_center": cost_center,
+					}
+				],
+			}
+		)
+		claim_approve.flags.skip_teams_notification = True
+		claim_approve.insert(ignore_permissions=True)
+		claim_approve.flags.skip_teams_notification = False
+
+		with patch("frappe.enqueue") as mock_enqueue:
+			on_expense_claim_update(claim_approve)
+			self.assertEqual(mock_enqueue.call_count, 1)
+			claim_approve.reload()
+			on_expense_claim_update(claim_approve)
+			self.assertEqual(mock_enqueue.call_count, 1)
+
+		with patch(
+			"teams_integration.integrations.teams_notification.send_bot_adaptive_card",
+			return_value={
+				"activity_id": "exp-act-1",
+				"conversation_id": "exp-conv-1",
+				"service_url": "https://smba.trafficmanager.net/in/",
+			},
+		) as mock_bot_send:
+			send_expense_claim_approval_notification(claim_approve.name)
+			self.assertTrue(mock_bot_send.called)
+			claim_approve.reload()
+			self.assertEqual(claim_approve.custom_teams_card_activity_id, "exp-act-1")
+			self.assertEqual(claim_approve.custom_teams_notification_status, "Sent")
+
+		with self.assertRaises(frappe.PermissionError):
+			execute_expense_claim_decision(
+				expense_claim=claim_approve.name,
+				target_status="Approved",
+				approver_email=other_user,
+				verify_secret=False,
+			)
+
+		activity = {
+			"type": "message",
+			"serviceUrl": "https://smba.trafficmanager.net/in/",
+			"replyToId": "exp-act-1",
+			"from": {
+				"id": "29:bot-exp-approver",
+				"name": "Exp Approver",
+				"aadObjectId": "aad-exp-approver",
+				"email": approver_user,
+			},
+			"conversation": {
+				"id": "exp-conv-1",
+				"tenantId": self.settings.bot_tenant_id,
+			},
+			"value": {
+				"action": "Approve",
+				"doctype": "Expense Claim",
+				"expense_claim": claim_approve.name,
+			},
+		}
+
+		with (
+			patch("teams_integration.integrations.teams_bot.update_bot_adaptive_card") as mock_update_card,
+			patch("teams_integration.integrations.teams_bot.send_bot_text_reply") as mock_reply,
+			patch("frappe.enqueue"),
+		):
+			result = _handle_bot_activity(activity, self.settings)
+
+		self.assertTrue(result["ok"])
+		self.assertEqual(result["approval_status"], "Approved")
+		self.assertTrue(mock_update_card.called)
+		self.assertTrue(mock_reply.called)
+
+		claim_approve.reload()
+		self.assertEqual(claim_approve.docstatus, 1)
+		self.assertEqual(claim_approve.approval_status, "Approved")
+		self.assertEqual(claim_approve.total_sanctioned_amount, 500.0)
+		self.assertEqual(claim_approve.custom_teams_action_by, approver_user)
+		self.assertEqual(claim_approve.custom_teams_action_source, "Microsoft Teams")
+
+		duplicate = execute_expense_claim_decision(
+			expense_claim=claim_approve.name,
+			target_status="Approved",
+			approver_email=approver_user,
+			verify_secret=False,
+		)
+		self.assertFalse(duplicate["ok"])
+		self.assertTrue(duplicate["already_processed"])
+
+		claim_reject = frappe.get_doc(
+			{
+				"doctype": "Expense Claim",
+				"employee": employee,
+				"company": company,
+				"posting_date": nowdate(),
+				"expense_approver": approver_user,
+				"payable_account": payable_account,
+				"cost_center": cost_center,
+				"remark": "Lunch",
+				"expenses": [
+					{
+						"expense_date": nowdate(),
+						"expense_type": expense_type,
+						"amount": 250,
+						"sanctioned_amount": 250,
+						"cost_center": cost_center,
+					}
+				],
+			}
+		)
+		claim_reject.flags.skip_teams_notification = True
+		claim_reject.insert(ignore_permissions=True)
+
+		with self.assertRaises(frappe.ValidationError):
+			execute_expense_claim_decision(
+				expense_claim=claim_reject.name,
+				target_status="Rejected",
+				approver_email=approver_user,
+				rejection_reason="",
+				verify_secret=False,
+			)
+
+		reject_res = execute_expense_claim_decision(
+			expense_claim=claim_reject.name,
+			target_status="Rejected",
+			approver_email=approver_user,
+			rejection_reason="Personal meal not covered",
+			verify_secret=False,
+		)
+		self.assertTrue(reject_res["ok"])
+		self.assertEqual(reject_res["approval_status"], "Rejected")
+		claim_reject.reload()
+		self.assertEqual(claim_reject.docstatus, 1)
+		self.assertEqual(claim_reject.status, "Rejected")
+		self.assertEqual(claim_reject.total_sanctioned_amount, 0.0)
+		self.assertEqual(claim_reject.custom_teams_rejection_reason, "Personal meal not covered")
+
+		with patch("teams_integration.integrations.teams_notification.send_bot_adaptive_card") as mock_emp_card:
+			send_expense_claim_employee_status_notification(claim_reject.name)
+			if frappe.db.get_value("Employee", employee, "user_id") or frappe.db.get_value("Employee", employee, "company_email"):
+				self.assertTrue(mock_emp_card.called)
+
 	def _ensure_user(self, email: str, first_name: str, roles: list[str]) -> str:
 		if not frappe.db.exists("User", email):
 			user = frappe.get_doc(
@@ -456,3 +705,33 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		)
 		doc.insert(ignore_permissions=True)
 		doc.submit()
+
+	def _ensure_expense_claim_accounts(self, company: str) -> tuple[str, str, str]:
+		cost_center = frappe.get_cached_value("Company", company, "cost_center") or frappe.db.get_value(
+			"Cost Center", {"company": company, "is_group": 0}, "name"
+		)
+		payable_account = frappe.get_cached_value(
+			"Company", company, "default_expense_claim_payable_account"
+		) or frappe.db.get_value(
+			"Account", {"company": company, "account_type": "Payable", "is_group": 0}, "name"
+		)
+		expense_account = frappe.db.get_value(
+			"Account", {"company": company, "root_type": "Expense", "is_group": 0}, "name"
+		)
+
+		expense_type = frappe.db.get_value(
+			"Expense Claim Account", {"company": company}, "parent"
+		)
+		if not expense_type:
+			expense_type = "Teams Test Travel"
+			if not frappe.db.exists("Expense Claim Type", expense_type):
+				et = frappe.get_doc(
+					{
+						"doctype": "Expense Claim Type",
+						"name": expense_type,
+						"expense_type": expense_type,
+						"accounts": [{"company": company, "default_account": expense_account}],
+					}
+				)
+				et.insert(ignore_permissions=True)
+		return expense_type, payable_account, cost_center

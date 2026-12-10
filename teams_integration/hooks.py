@@ -19,5 +19,9 @@ doc_events = {
 	"Leave Application": {
 		"on_update": "teams_integration.integrations.teams_notification.on_leave_application_update",
 		"on_submit": "teams_integration.integrations.teams_notification.on_leave_application_submit",
-	}
+	},
+	"Expense Claim": {
+		"on_update": "teams_integration.integrations.teams_notification.on_expense_claim_update",
+		"on_submit": "teams_integration.integrations.teams_notification.on_expense_claim_submit",
+	},
 }

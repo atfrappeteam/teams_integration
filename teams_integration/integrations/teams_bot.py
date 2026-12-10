@@ -360,9 +360,14 @@ def send_bot_text_reply(service_url: str, conversation_id: str, text: str, setti
 		)
 
 
-def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
-	"""Build an Adaptive Card v1.4 for Leave Approval with Approve and inline Reject Reason."""
-	leave_name = payload["leave_application"]
+def _build_adaptive_card(
+	*,
+	title: str,
+	subtitle: str,
+	color: str,
+	facts: list[dict[str, str]],
+	actions: list[dict[str, Any]],
+) -> dict[str, Any]:
 	return {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",
@@ -370,71 +375,96 @@ def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
 		"body": [
 			{
 				"type": "TextBlock",
-				"text": "New Leave Approval Request",
+				"text": title,
 				"weight": "Bolder",
 				"size": "Medium",
-				"color": "Accent",
+				"color": color,
 			},
 			{
 				"type": "TextBlock",
-				"text": f"Leave Application: {leave_name}",
+				"text": subtitle,
 				"isSubtle": True,
 				"spacing": "None",
 			},
-			{
-				"type": "FactSet",
-				"separator": True,
-				"facts": [
-					{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
-					{"title": "Department:", "value": payload.get("department") or "-"},
-					{"title": "Leave Type:", "value": payload["leave_type"]},
-					{"title": "From Date:", "value": payload["from_date_formatted"]},
-					{"title": "To Date:", "value": payload["to_date_formatted"]},
-					{"title": "Total Days:", "value": str(payload["total_leave_days"])},
-					{"title": "Leave Balance:", "value": str(payload.get("leave_balance", 0))},
-					{"title": "Reason:", "value": payload["reason"]},
+			{"type": "FactSet", "separator": True, "facts": facts},
+		],
+		"actions": actions,
+	}
+
+
+def _build_approval_card_actions(
+	*,
+	approve_data: dict[str, Any],
+	reject_data: dict[str, Any],
+	reject_placeholder: str,
+	open_url: str,
+) -> list[dict[str, Any]]:
+	return [
+		{
+			"type": "Action.Submit",
+			"title": "Approve",
+			"style": "positive",
+			"data": approve_data,
+		},
+		{
+			"type": "Action.ShowCard",
+			"title": "Reject",
+			"style": "destructive",
+			"card": {
+				"type": "AdaptiveCard",
+				"body": [
+					{
+						"type": "Input.Text",
+						"id": "rejection_reason",
+						"label": "Rejection Reason",
+						"placeholder": reject_placeholder,
+						"isMultiline": True,
+					}
+				],
+				"actions": [
+					{
+						"type": "Action.Submit",
+						"title": "Confirm Reject",
+						"style": "destructive",
+						"data": reject_data,
+					}
 				],
 			},
-		],
-		"actions": [
-			{
-				"type": "Action.Submit",
-				"title": "Approve",
-				"style": "positive",
-				"data": {"action": "Approve", "leave_application": leave_name},
-			},
-			{
-				"type": "Action.ShowCard",
-				"title": "Reject",
-				"style": "destructive",
-				"card": {
-					"type": "AdaptiveCard",
-					"body": [
-						{
-							"type": "Input.Text",
-							"id": "rejection_reason",
-							"label": "Rejection Reason",
-							"placeholder": "Enter reason for rejecting this leave request...",
-							"isMultiline": True,
-						}
-					],
-					"actions": [
-						{
-							"type": "Action.Submit",
-							"title": "Confirm Reject",
-							"style": "destructive",
-							"data": {"action": "Reject", "leave_application": leave_name},
-						}
-					],
-				},
-			},
-			{
-				"type": "Action.OpenUrl",
-				"title": "Open in ERPNext",
-				"url": payload["leave_application_url"],
-			},
-		],
-	}
+		},
+		{
+			"type": "Action.OpenUrl",
+			"title": "Open in ERPNext",
+			"url": open_url,
+		},
+	]
+
+
+def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
+	"""Build an Adaptive Card v1.4 for Leave Approval with Approve and inline Reject Reason."""
+	leave_name = payload["leave_application"]
+	facts = [
+		{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
+		{"title": "Department:", "value": payload.get("department") or "-"},
+		{"title": "Leave Type:", "value": payload["leave_type"]},
+		{"title": "From Date:", "value": payload["from_date_formatted"]},
+		{"title": "To Date:", "value": payload["to_date_formatted"]},
+		{"title": "Total Days:", "value": str(payload["total_leave_days"])},
+		{"title": "Leave Balance:", "value": str(payload.get("leave_balance", 0))},
+		{"title": "Reason:", "value": payload["reason"]},
+	]
+	actions = _build_approval_card_actions(
+		approve_data={"action": "Approve", "leave_application": leave_name},
+		reject_data={"action": "Reject", "leave_application": leave_name},
+		reject_placeholder="Enter reason for rejecting this leave request...",
+		open_url=payload["leave_application_url"],
+	)
+	return _build_adaptive_card(
+		title="New Leave Approval Request",
+		subtitle=f"Leave Application: {leave_name}",
+		color="Accent",
+		facts=facts,
+		actions=actions,
+	)
 
 
 def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
@@ -458,34 +488,19 @@ def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
 	if reason:
 		facts.append({"title": "Rejection Reason:", "value": reason})
 
-	return {
-		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-		"type": "AdaptiveCard",
-		"version": "1.4",
-		"body": [
-			{
-				"type": "TextBlock",
-				"text": f"Leave Application {status}",
-				"weight": "Bolder",
-				"size": "Medium",
-				"color": color,
-			},
-			{
-				"type": "TextBlock",
-				"text": f"Leave Application: {doc.name}",
-				"isSubtle": True,
-				"spacing": "None",
-			},
-			{"type": "FactSet", "separator": True, "facts": facts},
-		],
-		"actions": [
+	return _build_adaptive_card(
+		title=f"Leave Application {status}",
+		subtitle=f"Leave Application: {doc.name}",
+		color=color,
+		facts=facts,
+		actions=[
 			{
 				"type": "Action.OpenUrl",
 				"title": "Open in ERPNext",
 				"url": f"{base_url}/app/leave-application/{doc.name}",
 			}
 		],
-	}
+	)
 
 
 def build_employee_status_card(payload: dict[str, Any]) -> dict[str, Any]:
@@ -504,34 +519,116 @@ def build_employee_status_card(payload: dict[str, Any]) -> dict[str, Any]:
 	if payload.get("rejection_reason"):
 		facts.append({"title": "Rejection Reason:", "value": payload["rejection_reason"]})
 
-	return {
-		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-		"type": "AdaptiveCard",
-		"version": "1.4",
-		"body": [
-			{
-				"type": "TextBlock",
-				"text": f"Your Leave Application is {status}",
-				"weight": "Bolder",
-				"size": "Medium",
-				"color": color,
-			},
-			{
-				"type": "TextBlock",
-				"text": f"Leave Application: {payload['leave_application']}",
-				"isSubtle": True,
-				"spacing": "None",
-			},
-			{"type": "FactSet", "separator": True, "facts": facts},
-		],
-		"actions": [
+	return _build_adaptive_card(
+		title=f"Your Leave Application is {status}",
+		subtitle=f"Leave Application: {payload['leave_application']}",
+		color=color,
+		facts=facts,
+		actions=[
 			{
 				"type": "Action.OpenUrl",
 				"title": "View in ERPNext",
 				"url": payload["leave_application_url"],
 			}
 		],
-	}
+	)
+
+
+def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
+	"""Build an Adaptive Card v1.4 for Expense Claim approval with Approve and inline Reject Reason."""
+	claim_name = payload["expense_claim"]
+	currency = payload.get("currency") or ""
+	prefix = f"{currency} " if currency else ""
+	facts = [
+		{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
+		{"title": "Department:", "value": payload.get("department") or "-"},
+		{"title": "Posting Date:", "value": payload["posting_date_formatted"]},
+		{"title": "Claimed Amount:", "value": f"{prefix}{payload['total_claimed_amount']}"},
+		{"title": "Sanctioned Amount:", "value": f"{prefix}{payload['total_sanctioned_amount']}"},
+		{"title": "Grand Total:", "value": f"{prefix}{payload['grand_total']}"},
+		{"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"},
+		{"title": "Remarks:", "value": payload.get("remark") or "No remarks provided"},
+	]
+	actions = _build_approval_card_actions(
+		approve_data={"action": "Approve", "doctype": "Expense Claim", "expense_claim": claim_name},
+		reject_data={"action": "Reject", "doctype": "Expense Claim", "expense_claim": claim_name},
+		reject_placeholder="Enter reason for rejecting this expense claim...",
+		open_url=payload["expense_claim_url"],
+	)
+	return _build_adaptive_card(
+		title="New Expense Claim Approval Request",
+		subtitle=f"Expense Claim: {claim_name}",
+		color="Accent",
+		facts=facts,
+		actions=actions,
+	)
+
+
+def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
+	"""Build an Adaptive Card replacing Approve/Reject buttons with the recorded Expense Claim decision."""
+	base_url = get_erpnext_base_url(settings)
+	decision = doc.approval_status or doc.status
+	color = "Good" if decision == "Approved" else "Attention"
+	action_by = doc.get("custom_teams_action_by") or doc.modified_by or ""
+	action_by_name = get_fullname(action_by) if action_by else "-"
+	reason = (doc.get("custom_teams_rejection_reason") or "").strip()
+
+	facts = [
+		{"title": "Employee:", "value": f"{doc.employee_name or doc.employee} ({doc.employee})"},
+		{"title": "Posting Date:", "value": formatdate(doc.posting_date, "dd-MMM-yyyy")},
+		{"title": "Claimed Amount:", "value": str(flt(doc.total_claimed_amount))},
+		{"title": "Sanctioned Amount:", "value": str(flt(doc.total_sanctioned_amount))},
+		{"title": "Approval Status:", "value": decision},
+		{"title": "Reviewed By:", "value": action_by_name},
+	]
+	if reason:
+		facts.append({"title": "Rejection Reason:", "value": reason})
+
+	return _build_adaptive_card(
+		title=f"Expense Claim {decision}",
+		subtitle=f"Expense Claim: {doc.name}",
+		color=color,
+		facts=facts,
+		actions=[
+			{
+				"type": "Action.OpenUrl",
+				"title": "Open in ERPNext",
+				"url": f"{base_url}/app/expense-claim/{doc.name}",
+			}
+		],
+	)
+
+
+def build_expense_claim_employee_status_card(payload: dict[str, Any]) -> dict[str, Any]:
+	"""Build an Adaptive Card notifying an employee that their Expense Claim was Approved or Rejected."""
+	decision = payload["approval_status"]
+	color = "Good" if decision == "Approved" else "Attention"
+	currency = payload.get("currency") or ""
+	prefix = f"{currency} " if currency else ""
+	facts = [
+		{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
+		{"title": "Posting Date:", "value": payload["posting_date_formatted"]},
+		{"title": "Claimed Amount:", "value": f"{prefix}{payload['total_claimed_amount']}"},
+		{"title": "Sanctioned Amount:", "value": f"{prefix}{payload['total_sanctioned_amount']}"},
+		{"title": "Approval Status:", "value": decision},
+		{"title": "Reviewed By:", "value": payload.get("expense_approver_name") or payload.get("action_by") or "-"},
+	]
+	if payload.get("rejection_reason"):
+		facts.append({"title": "Rejection Reason:", "value": payload["rejection_reason"]})
+
+	return _build_adaptive_card(
+		title=f"Your Expense Claim is {decision}",
+		subtitle=f"Expense Claim: {payload['expense_claim']}",
+		color=color,
+		facts=facts,
+		actions=[
+			{
+				"type": "Action.OpenUrl",
+				"title": "View in ERPNext",
+				"url": payload["expense_claim_url"],
+			}
+		],
+	)
 
 
 def _get_botframework_jwks() -> dict[str, Any]:
@@ -680,15 +777,27 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 		)
 
 	value = activity.get("value")
-	if isinstance(value, dict) and value.get("action") and value.get("leave_application"):
-		return _handle_card_action(
-			activity=activity,
-			value=value,
-			responder_email=resolved_email,
-			service_url=service_url,
-			conversation_id=conversation_id,
-			settings=settings,
-		)
+	if isinstance(value, dict) and value.get("action"):
+		if value.get("expense_claim") or value.get("doctype") == "Expense Claim":
+			return _handle_card_action(
+				activity=activity,
+				value=value,
+				responder_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+				doctype="Expense Claim",
+			)
+		if value.get("leave_application"):
+			return _handle_card_action(
+				activity=activity,
+				value=value,
+				responder_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+				doctype="Leave Application",
+			)
 
 	activity_type = (activity.get("type") or "").lower()
 	if activity_type == "message" and text:
@@ -696,7 +805,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 			send_bot_text_reply(
 				service_url,
 				conversation_id,
-				f"Connected to ERPNext Leave Bot as {resolved_email}. You will receive Leave Approval cards here.",
+				f"Connected to ERPNext Leave Bot as {resolved_email}. You will receive ERPNext approval cards here.",
 				settings,
 			)
 		else:
@@ -749,10 +858,22 @@ def _handle_card_action(
 	service_url: str,
 	conversation_id: str,
 	settings,
+	doctype: str = "Leave Application",
 ) -> dict[str, Any]:
+	from teams_integration.integrations.expense_claim_approval import execute_expense_claim_decision
 	from teams_integration.integrations.leave_approval import ACTION_TO_STATUS, execute_leave_decision
 
-	leave_name = (value.get("leave_application") or "").strip()
+	if doctype == "Expense Claim":
+		docname = (value.get("expense_claim") or "").strip()
+		executor = execute_expense_claim_decision
+		executor_kwarg = "expense_claim"
+		resolved_card_builder = build_expense_claim_resolved_card
+	else:
+		docname = (value.get("leave_application") or "").strip()
+		executor = execute_leave_decision
+		executor_kwarg = "leave_application"
+		resolved_card_builder = build_leave_resolved_card
+
 	action = (value.get("action") or "").strip()
 	target_status = ACTION_TO_STATUS.get(action.lower())
 	if not target_status:
@@ -760,8 +881,8 @@ def _handle_card_action(
 		return {"ok": False}
 
 	try:
-		result = execute_leave_decision(
-			leave_application=leave_name,
+		result = executor(
+			**{executor_kwarg: docname},
 			target_status=target_status,
 			approver_email=responder_email,
 			rejection_reason=value.get("rejection_reason"),
@@ -771,15 +892,15 @@ def _handle_card_action(
 		send_bot_text_reply(
 			service_url,
 			conversation_id,
-			f"Could not {action.lower()} {leave_name}: {exc}",
+			f"Could not {action.lower()} {docname}: {exc}",
 			settings,
 		)
 		return {"ok": False, "error": str(exc)}
 
-	doc = frappe.get_doc("Leave Application", leave_name)
+	doc = frappe.get_doc(doctype, docname)
 	reply_to_id = (activity.get("replyToId") or doc.get("custom_teams_card_activity_id") or "").strip()
 	if reply_to_id:
-		resolved_card = build_leave_resolved_card(doc, settings)
+		resolved_card = resolved_card_builder(doc, settings)
 		update_bot_adaptive_card(service_url, conversation_id, reply_to_id, resolved_card, settings)
 
 	send_bot_text_reply(service_url, conversation_id, result["message"], settings)

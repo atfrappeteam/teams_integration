@@ -19,12 +19,12 @@ def before_uninstall():
 
 
 def ensure_custom_fields():
-	"""Create idempotent Teams audit and tracking custom fields on Leave Application."""
+	"""Create idempotent Teams audit and tracking custom fields on supported DocTypes."""
 	create_custom_fields(get_custom_fields(), ignore_validate=True)
 
 
 def delete_custom_fields():
-	"""Remove Leave Application custom fields created by teams_integration."""
+	"""Remove custom fields created by teams_integration."""
 	for doctype, fields in get_custom_fields().items():
 		for df in fields:
 			name = f"{doctype}-{df['fieldname']}"
@@ -32,131 +32,136 @@ def delete_custom_fields():
 				frappe.delete_doc("Custom Field", name, ignore_permissions=True, force=True)
 
 
+def _build_teams_custom_fields(insert_after: str) -> list[dict]:
+	return [
+		{
+			"fieldname": "custom_teams_integration_section",
+			"fieldtype": "Section Break",
+			"label": _("Microsoft Teams Integration"),
+			"insert_after": insert_after,
+			"collapsible": 1,
+		},
+		{
+			"fieldname": "custom_teams_notification_sent",
+			"fieldtype": "Check",
+			"label": _("Teams Notification Sent"),
+			"insert_after": "custom_teams_integration_section",
+			"read_only": 1,
+			"no_copy": 1,
+			"default": "0",
+		},
+		{
+			"fieldname": "custom_teams_notification_status",
+			"fieldtype": "Select",
+			"label": _("Teams Notification Status"),
+			"options": "\nQueued\nSent\nFailed",
+			"insert_after": "custom_teams_notification_sent",
+			"read_only": 1,
+			"no_copy": 1,
+		},
+		{
+			"fieldname": "custom_teams_notified_approver",
+			"fieldtype": "Data",
+			"label": _("Teams Notified Approver"),
+			"insert_after": "custom_teams_notification_status",
+			"read_only": 1,
+			"no_copy": 1,
+		},
+		{
+			"fieldname": "custom_teams_notified_on",
+			"fieldtype": "Datetime",
+			"label": _("Teams Notified On"),
+			"insert_after": "custom_teams_notified_approver",
+			"read_only": 1,
+			"no_copy": 1,
+		},
+		{
+			"fieldname": "custom_teams_col_break",
+			"fieldtype": "Column Break",
+			"insert_after": "custom_teams_notified_on",
+		},
+		{
+			"fieldname": "custom_teams_action_by",
+			"fieldtype": "Link",
+			"options": "User",
+			"label": _("Teams Action By"),
+			"insert_after": "custom_teams_col_break",
+			"read_only": 1,
+			"no_copy": 1,
+			"allow_on_submit": 1,
+		},
+		{
+			"fieldname": "custom_teams_action_on",
+			"fieldtype": "Datetime",
+			"label": _("Teams Action On"),
+			"insert_after": "custom_teams_action_by",
+			"read_only": 1,
+			"no_copy": 1,
+			"allow_on_submit": 1,
+		},
+		{
+			"fieldname": "custom_teams_action_source",
+			"fieldtype": "Data",
+			"label": _("Action Source"),
+			"insert_after": "custom_teams_action_on",
+			"read_only": 1,
+			"no_copy": 1,
+			"allow_on_submit": 1,
+		},
+		{
+			"fieldname": "custom_teams_rejection_reason",
+			"fieldtype": "Small Text",
+			"label": _("Teams Rejection Reason"),
+			"insert_after": "custom_teams_action_source",
+			"read_only": 1,
+			"no_copy": 1,
+			"allow_on_submit": 1,
+		},
+		{
+			"fieldname": "custom_teams_employee_notified",
+			"fieldtype": "Check",
+			"label": _("Employee Notified on Teams"),
+			"insert_after": "custom_teams_rejection_reason",
+			"read_only": 1,
+			"no_copy": 1,
+			"allow_on_submit": 1,
+			"default": "0",
+		},
+		{
+			"fieldname": "custom_teams_card_activity_id",
+			"fieldtype": "Data",
+			"label": _("Teams Card Activity ID"),
+			"insert_after": "custom_teams_employee_notified",
+			"read_only": 1,
+			"no_copy": 1,
+			"allow_on_submit": 1,
+			"hidden": 1,
+		},
+		{
+			"fieldname": "custom_teams_card_conversation_id",
+			"fieldtype": "Data",
+			"label": _("Teams Card Conversation ID"),
+			"insert_after": "custom_teams_card_activity_id",
+			"read_only": 1,
+			"no_copy": 1,
+			"allow_on_submit": 1,
+			"hidden": 1,
+		},
+		{
+			"fieldname": "custom_teams_card_service_url",
+			"fieldtype": "Data",
+			"label": _("Teams Card Service URL"),
+			"insert_after": "custom_teams_card_conversation_id",
+			"read_only": 1,
+			"no_copy": 1,
+			"allow_on_submit": 1,
+			"hidden": 1,
+		},
+	]
+
+
 def get_custom_fields() -> dict:
 	return {
-		"Leave Application": [
-			{
-				"fieldname": "custom_teams_integration_section",
-				"fieldtype": "Section Break",
-				"label": _("Microsoft Teams Integration"),
-				"insert_after": "amended_from",
-				"collapsible": 1,
-			},
-			{
-				"fieldname": "custom_teams_notification_sent",
-				"fieldtype": "Check",
-				"label": _("Teams Notification Sent"),
-				"insert_after": "custom_teams_integration_section",
-				"read_only": 1,
-				"no_copy": 1,
-				"default": "0",
-			},
-			{
-				"fieldname": "custom_teams_notification_status",
-				"fieldtype": "Select",
-				"label": _("Teams Notification Status"),
-				"options": "\nQueued\nSent\nFailed",
-				"insert_after": "custom_teams_notification_sent",
-				"read_only": 1,
-				"no_copy": 1,
-			},
-			{
-				"fieldname": "custom_teams_notified_approver",
-				"fieldtype": "Data",
-				"label": _("Teams Notified Approver"),
-				"insert_after": "custom_teams_notification_status",
-				"read_only": 1,
-				"no_copy": 1,
-			},
-			{
-				"fieldname": "custom_teams_notified_on",
-				"fieldtype": "Datetime",
-				"label": _("Teams Notified On"),
-				"insert_after": "custom_teams_notified_approver",
-				"read_only": 1,
-				"no_copy": 1,
-			},
-			{
-				"fieldname": "custom_teams_col_break",
-				"fieldtype": "Column Break",
-				"insert_after": "custom_teams_notified_on",
-			},
-			{
-				"fieldname": "custom_teams_action_by",
-				"fieldtype": "Link",
-				"options": "User",
-				"label": _("Teams Action By"),
-				"insert_after": "custom_teams_col_break",
-				"read_only": 1,
-				"no_copy": 1,
-				"allow_on_submit": 1,
-			},
-			{
-				"fieldname": "custom_teams_action_on",
-				"fieldtype": "Datetime",
-				"label": _("Teams Action On"),
-				"insert_after": "custom_teams_action_by",
-				"read_only": 1,
-				"no_copy": 1,
-				"allow_on_submit": 1,
-			},
-			{
-				"fieldname": "custom_teams_action_source",
-				"fieldtype": "Data",
-				"label": _("Action Source"),
-				"insert_after": "custom_teams_action_on",
-				"read_only": 1,
-				"no_copy": 1,
-				"allow_on_submit": 1,
-			},
-			{
-				"fieldname": "custom_teams_rejection_reason",
-				"fieldtype": "Small Text",
-				"label": _("Teams Rejection Reason"),
-				"insert_after": "custom_teams_action_source",
-				"read_only": 1,
-				"no_copy": 1,
-				"allow_on_submit": 1,
-			},
-			{
-				"fieldname": "custom_teams_employee_notified",
-				"fieldtype": "Check",
-				"label": _("Employee Notified on Teams"),
-				"insert_after": "custom_teams_rejection_reason",
-				"read_only": 1,
-				"no_copy": 1,
-				"allow_on_submit": 1,
-				"default": "0",
-			},
-			{
-				"fieldname": "custom_teams_card_activity_id",
-				"fieldtype": "Data",
-				"label": _("Teams Card Activity ID"),
-				"insert_after": "custom_teams_employee_notified",
-				"read_only": 1,
-				"no_copy": 1,
-				"allow_on_submit": 1,
-				"hidden": 1,
-			},
-			{
-				"fieldname": "custom_teams_card_conversation_id",
-				"fieldtype": "Data",
-				"label": _("Teams Card Conversation ID"),
-				"insert_after": "custom_teams_card_activity_id",
-				"read_only": 1,
-				"no_copy": 1,
-				"allow_on_submit": 1,
-				"hidden": 1,
-			},
-			{
-				"fieldname": "custom_teams_card_service_url",
-				"fieldtype": "Data",
-				"label": _("Teams Card Service URL"),
-				"insert_after": "custom_teams_card_conversation_id",
-				"read_only": 1,
-				"no_copy": 1,
-				"allow_on_submit": 1,
-				"hidden": 1,
-			},
-		]
+		"Leave Application": _build_teams_custom_fields(insert_after="amended_from"),
+		"Expense Claim": _build_teams_custom_fields(insert_after="amended_from"),
 	}

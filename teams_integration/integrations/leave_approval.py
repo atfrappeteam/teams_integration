@@ -105,7 +105,12 @@ def execute_leave_decision(
 			),
 		}
 
-	approver_user = _verify_approver_identity(doc, approver_email)
+	approver_user = verify_doc_approver_identity(
+		doc,
+		approver_field="leave_approver",
+		approver_email=approver_email,
+		approver_label="Leave Approver",
+	)
 
 	reason = (rejection_reason or "").strip()
 	if target_status == "Rejected" and cint(settings.require_rejection_reason) and not reason:
@@ -166,22 +171,30 @@ def _validate_settings_and_secret(verify_secret: bool = True):
 	return settings
 
 
-def _verify_approver_identity(doc, approver_email: str | None) -> str:
-	if not doc.leave_approver:
+def verify_doc_approver_identity(
+	doc,
+	*,
+	approver_field: str,
+	approver_email: str | None,
+	approver_label: str,
+) -> str:
+	"""Verify that the acting Microsoft Teams / API user matches the document's assigned approver."""
+	assigned_approver = doc.get(approver_field)
+	if not assigned_approver:
 		frappe.throw(
-			_("Leave Application {0} does not have an assigned Leave Approver.").format(doc.name),
+			_("{0} {1} does not have an assigned {2}.").format(doc.doctype, doc.name, approver_label),
 			frappe.ValidationError,
 		)
 
 	approver_info = frappe.db.get_value(
 		"User",
-		doc.leave_approver,
+		assigned_approver,
 		["name", "email", "enabled"],
 		as_dict=True,
 	)
 	if not approver_info or not cint(approver_info.enabled):
 		frappe.throw(
-			_("Assigned Leave Approver {0} is missing or disabled.").format(doc.leave_approver),
+			_("Assigned {0} {1} is missing or disabled.").format(approver_label, assigned_approver),
 			frappe.PermissionError,
 		)
 
@@ -200,11 +213,48 @@ def _verify_approver_identity(doc, approver_email: str | None) -> str:
 
 	if candidate not in valid_identifiers:
 		frappe.throw(
-			_("User {0} is not the assigned Leave Approver for {1}.").format(approver_email, doc.name),
+			_("User {0} is not the assigned {1} for {2}.").format(
+				approver_email, approver_label, doc.name
+			),
 			frappe.PermissionError,
 		)
 
 	return approver_info.name
+
+
+def _verify_approver_identity(doc, approver_email: str | None) -> str:
+	return verify_doc_approver_identity(
+		doc,
+		approver_field="leave_approver",
+		approver_email=approver_email,
+		approver_label="Leave Approver",
+	)
+
+
+def apply_teams_audit_fields(doc, target_status: str, approver_user: str, action_time, reason: str) -> None:
+	"""Populate Teams integration audit fields on a document if present."""
+	audit_updates = {
+		"custom_teams_action_by": approver_user,
+		"custom_teams_action_on": action_time,
+		"custom_teams_action_source": "Microsoft Teams",
+	}
+	if target_status == "Rejected" and reason:
+		audit_updates["custom_teams_rejection_reason"] = reason
+
+	for fieldname, value in audit_updates.items():
+		if doc.meta.has_field(fieldname):
+			doc.set(fieldname, value)
+
+
+def add_teams_decision_comment(doc, target_status: str, approver_user: str, reason: str, comments: str) -> None:
+	"""Add an Info comment recording the Teams approval or rejection."""
+	note_parts = [_("{0} via Microsoft Teams by {1}.").format(target_status, approver_user)]
+	if target_status == "Rejected" and reason:
+		note_parts.append(_("Rejection Reason: {0}").format(reason))
+	if comments:
+		note_parts.append(_("Comments: {0}").format(comments))
+
+	doc.add_comment("Info", " ".join(note_parts))
 
 
 def _apply_decision_to_doc(
@@ -215,19 +265,7 @@ def _apply_decision_to_doc(
 	reason: str,
 	comments: str,
 ):
-	meta = doc.meta
-	audit_updates = {
-		"custom_teams_action_by": approver_user,
-		"custom_teams_action_on": action_time,
-		"custom_teams_action_source": "Microsoft Teams",
-	}
-	if target_status == "Rejected" and reason:
-		audit_updates["custom_teams_rejection_reason"] = reason
-
-	for fieldname, value in audit_updates.items():
-		if meta.has_field(fieldname):
-			doc.set(fieldname, value)
-
+	apply_teams_audit_fields(doc, target_status, approver_user, action_time, reason)
 	doc.flags.ignore_permissions = True
 
 	workflow_name = get_workflow_name("Leave Application")
@@ -239,10 +277,4 @@ def _apply_decision_to_doc(
 		doc.status = target_status
 		doc.submit()
 
-	note_parts = [_("{0} via Microsoft Teams by {1}.").format(target_status, approver_user)]
-	if target_status == "Rejected" and reason:
-		note_parts.append(_("Rejection Reason: {0}").format(reason))
-	if comments:
-		note_parts.append(_("Comments: {0}").format(comments))
-
-	doc.add_comment("Info", " ".join(note_parts))
+	add_teams_decision_comment(doc, target_status, approver_user, reason, comments)
