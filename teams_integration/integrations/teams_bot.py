@@ -394,6 +394,7 @@ def _build_adaptive_card(
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",
 		"version": version,
+		"msteams": {"width": "Full"},
 		"body": body,
 		"actions": actions,
 	}
@@ -563,6 +564,8 @@ def extract_expense_items(doc, base_url: str = "", limit: int = 15) -> list[dict
 			attach_url = f"{clean_base}/{attach}" if clean_base else attach
 		else:
 			attach_url = ""
+		if attach_url:
+			attach_url = attach_url.replace(" ", "%20")
 
 		items.append(
 			{
@@ -602,13 +605,13 @@ def _build_expense_items_table(
 	if not items:
 		return []
 
-	headers = ["Date", "Type", "Attach", "Description", "Amount", "Sanctioned"]
+	headers = ["Date", "Type", "File", "Description", "Amount", "Sanct."]
 	rows: list[dict[str, Any]] = [
 		{
 			"type": "TableRow",
 			"style": "accent",
 			"cells": [
-				_table_cell(h, bold=True, align="Right" if h in ("Amount", "Sanctioned") else "Left")
+				_table_cell(h, bold=True, align="Right" if h in ("Amount", "Sanct.") else "Left")
 				for h in headers
 			],
 		}
