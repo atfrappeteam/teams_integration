@@ -11,6 +11,7 @@ from teams_integration.integrations.leave_approval import (
 	_validate_settings_and_secret,
 	add_teams_decision_comment,
 	apply_teams_audit_fields,
+	resolve_workflow_action,
 	verify_doc_approver_identity,
 )
 
@@ -168,8 +169,8 @@ def _apply_expense_claim_decision(
 
 	workflow_name = get_workflow_name("Expense Claim")
 	if workflow_name:
-		workflow_action = "Approve" if target_status == "Approved" else "Reject"
 		doc.save(ignore_permissions=True)
+		workflow_action = resolve_workflow_action(doc, target_status)
 		apply_workflow(doc, workflow_action)
 	else:
 		if target_status == "Approved" and flt(doc.total_sanctioned_amount) == 0:

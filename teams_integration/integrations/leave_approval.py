@@ -5,7 +5,7 @@ import hmac
 
 import frappe
 from frappe import _
-from frappe.model.workflow import apply_workflow, get_workflow_name
+from frappe.model.workflow import apply_workflow, get_transitions, get_workflow_name
 from frappe.utils import cint, now_datetime
 
 from teams_integration.integrations.power_automate import get_callback_secret, get_teams_settings
@@ -257,6 +257,32 @@ def add_teams_decision_comment(doc, target_status: str, approver_user: str, reas
 	doc.add_comment("Info", " ".join(note_parts))
 
 
+def resolve_workflow_action(doc, target_status: str) -> str:
+	"""Resolve the matching Frappe Workflow action for Approved/Rejected from the doc's current state."""
+	transitions = get_transitions(doc) or []
+	if target_status == "Approved":
+		preferred_actions = ("approve", "approved")
+		preferred_states = ("approved",)
+	else:
+		preferred_actions = ("reject", "rejected", "decline", "declined")
+		preferred_states = ("rejected",)
+
+	for t in transitions:
+		if (t.get("action") or "").strip().lower() in preferred_actions:
+			return t["action"]
+
+	for t in transitions:
+		if (t.get("next_state") or "").strip().lower() in preferred_states:
+			return t["action"]
+
+	available = ", ".join(sorted({t.get("action") for t in transitions if t.get("action")})) or "None"
+	frappe.throw(
+		_("No valid Workflow Action found to mark {0} as {1}. Available actions: {2}").format(
+			doc.name, target_status, available
+		)
+	)
+
+
 def _apply_decision_to_doc(
 	doc,
 	target_status: str,
@@ -270,8 +296,8 @@ def _apply_decision_to_doc(
 
 	workflow_name = get_workflow_name("Leave Application")
 	if workflow_name:
-		workflow_action = "Approve" if target_status == "Approved" else "Reject"
 		doc.save(ignore_permissions=True)
+		workflow_action = resolve_workflow_action(doc, target_status)
 		apply_workflow(doc, workflow_action)
 	else:
 		doc.status = target_status
