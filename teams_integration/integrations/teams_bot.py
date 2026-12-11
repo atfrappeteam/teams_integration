@@ -3,6 +3,7 @@
 
 import io
 import json
+import re
 import struct
 import zipfile
 import zlib
@@ -14,7 +15,7 @@ import requests
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, formatdate, get_fullname, now_datetime
+from frappe.utils import cint, flt, formatdate, get_fullname, now_datetime, strip_html_tags
 from frappe.utils.password import get_decrypted_password
 
 from teams_integration.integrations.power_automate import get_erpnext_base_url, get_teams_settings
@@ -367,27 +368,33 @@ def _build_adaptive_card(
 	color: str,
 	facts: list[dict[str, str]],
 	actions: list[dict[str, Any]],
+	extra_body: list[dict[str, Any]] | None = None,
+	version: str = "1.4",
 ) -> dict[str, Any]:
+	body: list[dict[str, Any]] = [
+		{
+			"type": "TextBlock",
+			"text": title,
+			"weight": "Bolder",
+			"size": "Medium",
+			"color": color,
+		},
+		{
+			"type": "TextBlock",
+			"text": subtitle,
+			"isSubtle": True,
+			"spacing": "None",
+		},
+		{"type": "FactSet", "separator": True, "facts": facts},
+	]
+	if extra_body:
+		body.extend(extra_body)
+
 	return {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",
-		"version": "1.4",
-		"body": [
-			{
-				"type": "TextBlock",
-				"text": title,
-				"weight": "Bolder",
-				"size": "Medium",
-				"color": color,
-			},
-			{
-				"type": "TextBlock",
-				"text": subtitle,
-				"isSubtle": True,
-				"spacing": "None",
-			},
-			{"type": "FactSet", "separator": True, "facts": facts},
-		],
+		"version": version,
+		"body": body,
 		"actions": actions,
 	}
 
@@ -534,8 +541,137 @@ def build_employee_status_card(payload: dict[str, Any]) -> dict[str, Any]:
 	)
 
 
+def _clean_expense_description(raw: str | None, max_len: int = 120) -> str:
+	text = re.sub(r"\s+", " ", strip_html_tags(raw or "")).strip()
+	if not text:
+		return "-"
+	return (text[: max_len - 3] + "...") if len(text) > max_len else text
+
+
+def extract_expense_items(doc, base_url: str = "", limit: int = 15) -> list[dict[str, Any]]:
+	"""Extract Expenses child-table rows for Adaptive Card tables and webhook payloads."""
+	clean_base = (base_url or "").strip().rstrip("/")
+	items: list[dict[str, Any]] = []
+	for row in (doc.get("expenses") or [])[:limit]:
+		exp_date = getattr(row, "expense_date", None)
+		attach = (getattr(row, "custom_attach", None) or "").strip()
+		if attach.startswith(("http://", "https://")):
+			attach_url = attach
+		elif attach.startswith("/"):
+			attach_url = f"{clean_base}{attach}" if clean_base else attach
+		elif attach:
+			attach_url = f"{clean_base}/{attach}" if clean_base else attach
+		else:
+			attach_url = ""
+
+		items.append(
+			{
+				"expense_date": str(exp_date) if exp_date else "",
+				"expense_date_formatted": formatdate(exp_date, "dd-MMM-yyyy") if exp_date else "-",
+				"expense_type": (getattr(row, "expense_type", None) or "").strip() or "-",
+				"custom_attach": attach,
+				"custom_attach_url": attach_url,
+				"description": _clean_expense_description(getattr(row, "description", None)),
+				"amount": flt(getattr(row, "amount", 0)),
+				"sanctioned_amount": flt(getattr(row, "sanctioned_amount", 0)),
+			}
+		)
+	return items
+
+
+def _table_cell(text: str, *, bold: bool = False, align: str = "Left") -> dict[str, Any]:
+	block: dict[str, Any] = {
+		"type": "TextBlock",
+		"text": text,
+		"size": "Small",
+		"wrap": True,
+	}
+	if bold:
+		block["weight"] = "Bolder"
+	if align != "Left":
+		block["horizontalAlignment"] = align
+	return {"type": "TableCell", "items": [block]}
+
+
+def _build_expense_items_table(
+	items: list[dict[str, Any]],
+	*,
+	currency: str = "",
+	total_count: int | None = None,
+) -> list[dict[str, Any]]:
+	if not items:
+		return []
+
+	headers = ["Date", "Type", "Attach", "Description", "Amount", "Sanctioned"]
+	rows: list[dict[str, Any]] = [
+		{
+			"type": "TableRow",
+			"style": "accent",
+			"cells": [
+				_table_cell(h, bold=True, align="Right" if h in ("Amount", "Sanctioned") else "Left")
+				for h in headers
+			],
+		}
+	]
+
+	prefix = f"{currency} " if currency else ""
+	for item in items:
+		attach_url = (item.get("custom_attach_url") or "").strip()
+		attach_text = f"[View]({attach_url})" if attach_url else "-"
+		rows.append(
+			{
+				"type": "TableRow",
+				"cells": [
+					_table_cell(item.get("expense_date_formatted") or "-"),
+					_table_cell(item.get("expense_type") or "-"),
+					_table_cell(attach_text),
+					_table_cell(item.get("description") or "-"),
+					_table_cell(f"{prefix}{flt(item.get('amount'))}", align="Right"),
+					_table_cell(f"{prefix}{flt(item.get('sanctioned_amount'))}", align="Right"),
+				],
+			}
+		)
+
+	elements: list[dict[str, Any]] = [
+		{
+			"type": "TextBlock",
+			"text": "Expenses",
+			"weight": "Bolder",
+			"size": "Small",
+			"separator": True,
+			"spacing": "Medium",
+		},
+		{
+			"type": "Table",
+			"firstRowAsHeader": True,
+			"showGridLines": True,
+			"gridStyle": "accent",
+			"columns": [
+				{"width": 2},
+				{"width": 2},
+				{"width": 1},
+				{"width": 3},
+				{"width": 2},
+				{"width": 2},
+			],
+			"rows": rows,
+		},
+	]
+	if total_count and total_count > len(items):
+		elements.append(
+			{
+				"type": "TextBlock",
+				"text": f"Showing first {len(items)} of {total_count} expense items. Open in ERPNext to view all.",
+				"isSubtle": True,
+				"size": "Small",
+				"wrap": True,
+			}
+		)
+	return elements
+
+
 def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
-	"""Build an Adaptive Card v1.4 for Expense Claim approval with Approve and inline Reject Reason."""
+	"""Build an Adaptive Card v1.5 for Expense Claim approval with Expenses Table and Approve/Reject actions."""
 	claim_name = payload["expense_claim"]
 	currency = payload.get("currency") or ""
 	prefix = f"{currency} " if currency else ""
@@ -546,9 +682,16 @@ def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]
 		{"title": "Claimed Amount:", "value": f"{prefix}{payload['total_claimed_amount']}"},
 		{"title": "Sanctioned Amount:", "value": f"{prefix}{payload['total_sanctioned_amount']}"},
 		{"title": "Grand Total:", "value": f"{prefix}{payload['grand_total']}"},
-		{"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"},
 		{"title": "Remarks:", "value": payload.get("remark") or "No remarks provided"},
 	]
+	expense_table = _build_expense_items_table(
+		payload.get("expense_items") or [],
+		currency=currency,
+		total_count=payload.get("expense_items_total_count"),
+	)
+	if not expense_table:
+		facts.insert(6, {"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"})
+
 	actions = _build_approval_card_actions(
 		approve_data={"action": "Approve", "doctype": "Expense Claim", "expense_claim": claim_name},
 		reject_data={"action": "Reject", "doctype": "Expense Claim", "expense_claim": claim_name},
@@ -560,7 +703,9 @@ def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]
 		subtitle=f"Expense Claim: {claim_name}",
 		color="Accent",
 		facts=facts,
+		extra_body=expense_table,
 		actions=actions,
+		version="1.5" if expense_table else "1.4",
 	)
 
 
@@ -582,24 +727,36 @@ def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 	action_by = doc.get("custom_teams_action_by") or doc.modified_by or ""
 	action_by_name = get_fullname(action_by) if action_by else "-"
 	reason = (doc.get("custom_teams_rejection_reason") or "").strip()
+	currency = (
+		frappe.get_cached_value("Company", doc.company, "default_currency") if getattr(doc, "company", None) else ""
+	) or ""
 
 	facts = [
 		{"title": "Employee:", "value": f"{doc.employee_name or doc.employee} ({doc.employee})"},
 		{"title": "Posting Date:", "value": formatdate(doc.posting_date, "dd-MMM-yyyy")},
 		{"title": "Claimed Amount:", "value": str(flt(doc.total_claimed_amount))},
 		{"title": "Sanctioned Amount:", "value": str(flt(doc.total_sanctioned_amount))},
-		{"title": "Expenses:", "value": _format_doc_expense_summary(doc)},
 		{"title": "Approval Status:", "value": decision},
 		{"title": "Reviewed By:", "value": action_by_name},
 	]
 	if reason:
 		facts.append({"title": "Rejection Reason:", "value": reason})
 
+	all_rows = doc.get("expenses") or []
+	expense_table = _build_expense_items_table(
+		extract_expense_items(doc, base_url),
+		currency=currency,
+		total_count=len(all_rows),
+	)
+	if not expense_table:
+		facts.insert(4, {"title": "Expenses:", "value": _format_doc_expense_summary(doc)})
+
 	return _build_adaptive_card(
 		title=f"Expense Claim {decision}",
 		subtitle=f"Expense Claim: {doc.name}",
 		color=color,
 		facts=facts,
+		extra_body=expense_table,
 		actions=[
 			{
 				"type": "Action.OpenUrl",
@@ -607,6 +764,7 @@ def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 				"url": f"{base_url}/app/expense-claim/{doc.name}",
 			}
 		],
+		version="1.5" if expense_table else "1.4",
 	)
 
 
@@ -621,18 +779,26 @@ def build_expense_claim_employee_status_card(payload: dict[str, Any]) -> dict[st
 		{"title": "Posting Date:", "value": payload["posting_date_formatted"]},
 		{"title": "Claimed Amount:", "value": f"{prefix}{payload['total_claimed_amount']}"},
 		{"title": "Sanctioned Amount:", "value": f"{prefix}{payload['total_sanctioned_amount']}"},
-		{"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"},
 		{"title": "Approval Status:", "value": decision},
 		{"title": "Reviewed By:", "value": payload.get("expense_approver_name") or payload.get("action_by") or "-"},
 	]
 	if payload.get("rejection_reason"):
 		facts.append({"title": "Rejection Reason:", "value": payload["rejection_reason"]})
 
+	expense_table = _build_expense_items_table(
+		payload.get("expense_items") or [],
+		currency=currency,
+		total_count=payload.get("expense_items_total_count"),
+	)
+	if not expense_table:
+		facts.insert(4, {"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"})
+
 	return _build_adaptive_card(
 		title=f"Your Expense Claim is {decision}",
 		subtitle=f"Expense Claim: {payload['expense_claim']}",
 		color=color,
 		facts=facts,
+		extra_body=expense_table,
 		actions=[
 			{
 				"type": "Action.OpenUrl",
@@ -640,6 +806,7 @@ def build_expense_claim_employee_status_card(payload: dict[str, Any]) -> dict[st
 				"url": payload["expense_claim_url"],
 			}
 		],
+		version="1.5" if expense_table else "1.4",
 	)
 
 

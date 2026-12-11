@@ -392,6 +392,16 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		):
 			self.assertTrue(expense_meta.has_field(fieldname), f"Missing custom field {fieldname} on Expense Claim")
 
+		fake_rows = [
+			SimpleNamespace(
+				expense_date=getdate("2026-12-10"),
+				expense_type="Travel",
+				custom_attach="/files/cab_receipt.pdf",
+				description="<p>Client cab fare</p>",
+				amount=1500.0,
+				sanctioned_amount=1500.0,
+			)
+		]
 		fake_claim = SimpleNamespace(
 			name="HR-EXP-2026-00001",
 			employee="HR-EMP-00001",
@@ -409,9 +419,9 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 			approval_status="Draft",
 			expense_approver="Administrator",
 			modified_by="Administrator",
-			expenses=[SimpleNamespace(expense_type="Travel", amount=1500.0)],
+			expenses=fake_rows,
 			get=lambda key, default=None: {
-				"expenses": [SimpleNamespace(expense_type="Travel", amount=1500.0)],
+				"expenses": fake_rows,
 				"custom_teams_action_by": "Administrator",
 				"custom_teams_rejection_reason": "Missing receipt",
 			}.get(key, default),
@@ -428,27 +438,39 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		self.assertEqual(approver_payload["expense_claim"], "HR-EXP-2026-00001")
 		self.assertEqual(approver_payload["expense_approver_email"], "approver@example.com")
 		self.assertEqual(approver_payload["expense_items_summary"], "Travel (1500.0)")
+		self.assertEqual(len(approver_payload["expense_items"]), 1)
+		self.assertEqual(approver_payload["expense_items"][0]["description"], "Client cab fare")
+		self.assertEqual(
+			approver_payload["expense_items"][0]["custom_attach_url"],
+			"https://erp.example.com/files/cab_receipt.pdf",
+		)
 
 		approval_card = build_expense_claim_approval_card(approver_payload)
 		self.assertEqual(approval_card["type"], "AdaptiveCard")
+		self.assertEqual(approval_card["version"], "1.5")
 		self.assertEqual(approval_card["actions"][0]["data"]["action"], "Approve")
 		self.assertEqual(approval_card["actions"][0]["data"]["expense_claim"], "HR-EXP-2026-00001")
 		self.assertEqual(approval_card["actions"][1]["type"], "Action.ShowCard")
 
+		approval_table = next((b for b in approval_card["body"] if b.get("type") == "Table"), None)
+		self.assertIsNotNone(approval_table)
+		self.assertEqual(len(approval_table["columns"]), 6)
+		self.assertEqual(len(approval_table["rows"]), 2)
+		self.assertIn("https://erp.example.com/files/cab_receipt.pdf", approval_table["rows"][1]["cells"][2]["items"][0]["text"])
+		self.assertEqual(approval_table["rows"][1]["cells"][3]["items"][0]["text"], "Client cab fare")
+
 		fake_claim.approval_status = "Approved"
 		resolved_card = build_expense_claim_resolved_card(fake_claim, self.settings)
+		self.assertEqual(resolved_card["version"], "1.5")
 		self.assertEqual(len(resolved_card["actions"]), 1)
 		self.assertEqual(resolved_card["actions"][0]["type"], "Action.OpenUrl")
-		self.assertTrue(
-			any(f["title"] == "Expenses:" and "Travel (1500.0)" in f["value"] for f in resolved_card["body"][2]["facts"])
-		)
+		self.assertTrue(any(b.get("type") == "Table" for b in resolved_card["body"]))
 
 		employee_payload["approval_status"] = "Rejected"
 		status_card = build_expense_claim_employee_status_card(employee_payload)
 		self.assertEqual(status_card["type"], "AdaptiveCard")
-		self.assertTrue(
-			any(f["title"] == "Expenses:" and "Travel (1500.0)" in f["value"] for f in status_card["body"][2]["facts"])
-		)
+		self.assertEqual(status_card["version"], "1.5")
+		self.assertTrue(any(b.get("type") == "Table" for b in status_card["body"]))
 
 	def test_expense_claim_bot_approval_and_rejection_lifecycle(self):
 		self.settings.integration_mode = "Direct Microsoft Teams Bot"
@@ -602,13 +624,14 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 				verify_secret=False,
 			)
 
-		reject_res = execute_expense_claim_decision(
-			expense_claim=claim_reject.name,
-			target_status="Rejected",
-			approver_email=approver_user,
-			rejection_reason="Personal meal not covered",
-			verify_secret=False,
-		)
+		with patch("frappe.enqueue"):
+			reject_res = execute_expense_claim_decision(
+				expense_claim=claim_reject.name,
+				target_status="Rejected",
+				approver_email=approver_user,
+				rejection_reason="Personal meal not covered",
+				verify_secret=False,
+			)
 		self.assertTrue(reject_res["ok"])
 		self.assertEqual(reject_res["approval_status"], "Rejected")
 		claim_reject.reload()
