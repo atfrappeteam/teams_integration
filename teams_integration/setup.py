@@ -161,7 +161,7 @@ def _build_teams_custom_fields(insert_after: str) -> list[dict]:
 
 
 def _build_attendance_regularization_fields(insert_after: str) -> list[dict]:
-	"""Teams fields plus the approver field copied from Employee.custom_project_manager."""
+	"""Teams fields plus the approver field copied from the Employee's approver."""
 	return [
 		{
 			"fieldname": "leave_approver",

@@ -209,7 +209,7 @@ def on_attendance_regularization_update(doc, method=None):
 	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
 		return
 
-	# Keep the document's leave_approver in sync with Employee.custom_project_manager.
+	# Keep the document's leave_approver in sync with the Employee's approver.
 	resolve_leave_approver(doc)
 
 	if getattr(doc.flags, "skip_teams_notification", False):
@@ -412,7 +412,7 @@ def send_attendance_regularization_approval_notification(attendance_regularizati
 	_send_approver_notification(
 		doc=doc,
 		approver_user=approver,
-		approver_email=payload["project_manager_email"],
+		approver_email=payload["leave_approver_email"],
 		payload=payload,
 		card_builder=build_attendance_regularization_approval_card,
 		summary_text=f"Attendance Regularization Approval Request: {doc.employee_name} ({doc.name})",
@@ -691,9 +691,9 @@ def build_attendance_regularization_approver_payload(doc, settings, approver: st
 		"out_time": _format_time_value(doc.out_time),
 		"reason": (doc.reason or "").strip() or "No reason provided",
 		"workflow_state": doc.get("workflow_state") or "",
-		"project_manager": approver_user,
-		"project_manager_email": approver_email,
-		"project_manager_name": get_fullname(approver_user) if approver_user else "",
+		"leave_approver": approver_user,
+		"leave_approver_email": approver_email,
+		"leave_approver_name": get_fullname(approver_user) if approver_user else "",
 		"require_rejection_reason": cint(settings.require_rejection_reason),
 	}
 

@@ -20,24 +20,27 @@ APPROVED_STATE = "Manager Approved"
 REJECTED_STATE = "Rejected By Manager"
 
 
-def get_project_manager(employee: str | None) -> str:
-	"""Resolve the Teams approver from the Employee master's custom_project_manager field."""
+def get_employee_leave_approver(employee: str | None) -> str:
+	"""Resolve the approver from the Employee master's ``leave_approver`` field.
+
+	Same source the Leave Application flow uses (``Employee.leave_approver``).
+	"""
 	if not employee:
 		return ""
-	return (frappe.db.get_value("Employee", employee, "custom_project_manager") or "").strip()
+	return (frappe.db.get_value("Employee", employee, "leave_approver") or "").strip()
 
 
 def resolve_leave_approver(doc) -> str:
 	"""Return the Attendance Regularization's ``leave_approver``.
 
-	Falls back to ``Employee.custom_project_manager`` and copies it onto the document so
-	the approver recorded on the document is the one the Teams card was sent to.
+	Falls back to ``Employee.leave_approver`` and copies it onto the document so the
+	approver recorded on the document is the one the Teams card was sent to.
 	"""
 	approver = (doc.get("leave_approver") or "").strip()
 	if approver:
 		return approver
 
-	approver = get_project_manager(doc.get("employee"))
+	approver = get_employee_leave_approver(doc.get("employee"))
 	if approver and doc.get("name"):
 		doc.db_set("leave_approver", approver, update_modified=False)
 	return approver
@@ -240,9 +243,32 @@ def _apply_attendance_regularization_decision(
 	if workflow_name:
 		doc.save(ignore_permissions=True)
 		workflow_action = resolve_attendance_regularization_action(doc, target_status)
-		apply_workflow(doc, workflow_action)
+		_apply_workflow_transition(doc, workflow_action, approver_user)
 	else:
 		doc.set("workflow_state", APPROVED_STATE if target_status == "Approved" else REJECTED_STATE)
 		doc.submit()
 
 	add_teams_decision_comment(doc, target_status, approver_user, reason, comments)
+
+
+def _apply_workflow_transition(doc, workflow_action: str, approver_user: str) -> None:
+	"""Apply the Workflow action on behalf of the verified approver.
+
+	``apply_workflow`` re-reads the document as a fresh copy that does not carry our
+	``ignore_permissions`` flag. On sites where the Attendance Regularization permissions
+	were narrowed - the biometric app's Custom DocPerm rows *replace* the DocType's own
+	permissions - that re-read raises an empty ``PermissionError`` even though the
+	approver's identity and role were already verified, and the Teams card replies with
+	"Could not approve/reject ...:". Fall back to elevated rights only when the approver
+	cannot read the DocType, so the Teams decision always lands.
+	"""
+	if frappe.has_permission(doc.doctype, "read", user=approver_user):
+		apply_workflow(doc, workflow_action)
+		return
+
+	original_user = frappe.session.user
+	try:
+		frappe.set_user("Administrator")
+		apply_workflow(doc, workflow_action)
+	finally:
+		frappe.set_user(original_user)

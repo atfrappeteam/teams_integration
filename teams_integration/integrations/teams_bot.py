@@ -1282,13 +1282,18 @@ def _handle_card_action(
 			verify_secret=False,
 		)
 	except Exception as exc:
+		reason = str(exc).strip() or _("Unexpected {0}").format(exc.__class__.__name__)
+		frappe.log_error(
+			title=f"Teams {action} failed for {doctype} {docname}",
+			message=frappe.get_traceback(),
+		)
 		send_bot_text_reply(
 			service_url,
 			conversation_id,
-			f"Could not {action.lower()} {docname}: {exc}",
+			f"Could not {action.lower()} {docname}: {reason}",
 			settings,
 		)
-		return {"ok": False, "error": str(exc)}
+		return {"ok": False, "error": reason}
 
 	doc = frappe.get_doc(doctype, docname)
 	reply_to_id = (activity.get("replyToId") or doc.get("custom_teams_card_activity_id") or "").strip()

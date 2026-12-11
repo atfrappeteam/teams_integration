@@ -13,7 +13,7 @@ from frappe.utils import add_days, getdate, nowdate
 
 from teams_integration.integrations.attendance_regularization_approval import (
 	execute_attendance_regularization_decision,
-	get_project_manager,
+	get_employee_leave_approver,
 )
 from teams_integration.integrations.expense_claim_approval import (
 	execute_expense_claim_decision,
@@ -680,19 +680,27 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		employee_user = self._ensure_user("teams_atr_employee@example.com", "Teams ATR Employee", ["Employee"])
 		other_user = self._ensure_user("teams_atr_other@example.com", "Teams ATR Other", ["Employee"])
 		company = self._ensure_company()
+		# Same source as Leave Application: the Employee's leave_approver field.
 		employee = self._ensure_employee(employee_user, project_manager, company)
+		self.assertEqual(frappe.db.get_value("Employee", employee, "leave_approver"), project_manager)
+		self.assertEqual(get_employee_leave_approver(employee), project_manager)
+
+		# custom_project_manager must NOT be used as the approver source.
 		frappe.db.set_value("Employee", employee, "custom_project_manager", project_manager)
-		self.assertEqual(get_project_manager(employee), project_manager)
+		frappe.db.set_value("Employee", employee, "leave_approver", "")
+		self.assertEqual(get_employee_leave_approver(employee), "")
+		frappe.db.set_value("Employee", employee, "leave_approver", project_manager)
+		frappe.db.set_value("Employee", employee, "custom_project_manager", "")
 
 		atr = self._ensure_attendance_regularization(employee, add_days(nowdate(), -1))
 		atr.flags.skip_teams_notification = False
-		# The approver resolved from Employee.custom_project_manager is copied onto the doc.
+		# The approver resolved from the Employee is copied onto the doc.
 		self.assertEqual(atr.leave_approver, project_manager)
 
 		payload = build_attendance_regularization_approver_payload(atr, self.settings)
 		self.assertEqual(payload["event"], "attendance_regularization_pending")
 		self.assertEqual(payload["attendance_regularization"], atr.name)
-		self.assertEqual(payload["project_manager"], project_manager)
+		self.assertEqual(payload["leave_approver"], project_manager)
 		self.assertEqual(payload["in_time"], "09:30")
 		self.assertEqual(payload["out_time"], "18:45")
 		self.assertEqual(payload["reason"], "Forgot to clock out")
