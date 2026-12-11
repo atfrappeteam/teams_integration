@@ -24,4 +24,8 @@ doc_events = {
 		"on_update": "teams_integration.integrations.teams_notification.on_expense_claim_update",
 		"on_submit": "teams_integration.integrations.teams_notification.on_expense_claim_submit",
 	},
+	"Attendance Regularization": {
+		"on_update": "teams_integration.integrations.teams_notification.on_attendance_regularization_update",
+		"on_submit": "teams_integration.integrations.teams_notification.on_attendance_regularization_submit",
+	},
 }

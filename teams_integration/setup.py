@@ -160,8 +160,25 @@ def _build_teams_custom_fields(insert_after: str) -> list[dict]:
 	]
 
 
+def _build_attendance_regularization_fields(insert_after: str) -> list[dict]:
+	"""Teams fields plus the approver field copied from Employee.custom_project_manager."""
+	return [
+		{
+			"fieldname": "leave_approver",
+			"fieldtype": "Link",
+			"options": "User",
+			"label": _("Leave Approver"),
+			"insert_after": insert_after,
+		},
+		*_build_teams_custom_fields(insert_after=insert_after),
+	]
+
+
 def get_custom_fields() -> dict:
 	return {
 		"Leave Application": _build_teams_custom_fields(insert_after="amended_from"),
 		"Expense Claim": _build_teams_custom_fields(insert_after="amended_from"),
+		"Attendance Regularization": _build_attendance_regularization_fields(
+			insert_after="amended_from"
+		),
 	}

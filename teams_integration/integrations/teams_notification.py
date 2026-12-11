@@ -4,12 +4,18 @@
 import frappe
 from frappe.utils import cint, flt, formatdate, get_fullname, now_datetime
 
+from teams_integration.integrations.attendance_regularization_approval import (
+	PENDING_STATE,
+	resolve_leave_approver,
+)
 from teams_integration.integrations.power_automate import (
 	get_erpnext_base_url,
 	get_teams_settings,
 	post_to_power_automate,
 )
 from teams_integration.integrations.teams_bot import (
+	build_attendance_regularization_approval_card,
+	build_attendance_regularization_resolved_card,
 	build_employee_status_card,
 	build_expense_claim_approval_card,
 	build_expense_claim_employee_status_card,
@@ -198,6 +204,62 @@ def on_expense_claim_submit(doc, method=None):
 	)
 
 
+def on_attendance_regularization_update(doc, method=None):
+	"""Enqueue a Teams approval card when an Attendance Regularization waits for the Project Manager."""
+	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
+		return
+
+	# Keep the document's leave_approver in sync with Employee.custom_project_manager.
+	resolve_leave_approver(doc)
+
+	if getattr(doc.flags, "skip_teams_notification", False):
+		return
+
+	state = (doc.get("workflow_state") or "").strip()
+	approver = (doc.get("leave_approver") or "").strip()
+	if doc.docstatus == 0 and state == PENDING_STATE and approver:
+		_enqueue_approver_notification(
+			doc,
+			approver,
+			"teams_integration.integrations.teams_notification.send_attendance_regularization_approval_notification",
+			"attendance_regularization",
+		)
+		return
+
+	# Decision taken directly in ERPNext: refresh the card that is still showing buttons.
+	if (
+		doc.get("custom_teams_card_activity_id")
+		and doc.get("custom_teams_action_source") != "Microsoft Teams"
+	):
+		frappe.enqueue(
+			"teams_integration.integrations.teams_notification.sync_resolved_attendance_regularization_bot_card",
+			queue="short",
+			enqueue_after_commit=True,
+			attendance_regularization=doc.name,
+		)
+
+
+def on_attendance_regularization_submit(doc, method=None):
+	"""Refresh the Teams Bot card when the Attendance Regularization is finally submitted."""
+	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
+		return
+	if getattr(doc.flags, "skip_teams_notification", False):
+		return
+	if doc.docstatus != 1:
+		return
+	if doc.get("custom_teams_action_source") == "Microsoft Teams":
+		return
+	if not doc.get("custom_teams_card_activity_id"):
+		return
+
+	frappe.enqueue(
+		"teams_integration.integrations.teams_notification.sync_resolved_attendance_regularization_bot_card",
+		queue="short",
+		enqueue_after_commit=True,
+		attendance_regularization=doc.name,
+	)
+
+
 def _sync_resolved_doc_bot_card(doctype: str, name: str, card_builder) -> None:
 	settings = get_teams_settings()
 	if not settings or (settings.integration_mode or "") != "Direct Microsoft Teams Bot":
@@ -222,6 +284,15 @@ def sync_resolved_bot_card(leave_application: str):
 def sync_resolved_expense_claim_bot_card(expense_claim: str):
 	"""Background job: update the original Expense Claim Teams Bot card when resolved directly in ERPNext."""
 	_sync_resolved_doc_bot_card("Expense Claim", expense_claim, build_expense_claim_resolved_card)
+
+
+def sync_resolved_attendance_regularization_bot_card(attendance_regularization: str):
+	"""Background job: update the original Attendance Regularization Teams Bot card when the state changes in ERPNext."""
+	_sync_resolved_doc_bot_card(
+		"Attendance Regularization",
+		attendance_regularization,
+		build_attendance_regularization_resolved_card,
+	)
 
 
 def _send_approver_notification(
@@ -323,6 +394,29 @@ def send_expense_claim_approval_notification(expense_claim: str):
 		card_builder=build_expense_claim_approval_card,
 		summary_text=f"Expense Claim Approval Request: {doc.employee_name} ({doc.name})",
 		error_title=f"Teams Expense Claim Approval Notification Failed ({doc.name})",
+	)
+
+
+def send_attendance_regularization_approval_notification(attendance_regularization: str):
+	"""Background job: send the pending Attendance Regularization card to the Employee's Project Manager."""
+	settings = get_teams_settings()
+	if not _is_approver_delivery_configured(settings):
+		return
+
+	doc = frappe.get_doc("Attendance Regularization", attendance_regularization)
+	approver = resolve_leave_approver(doc)
+	if doc.docstatus != 0 or (doc.get("workflow_state") or "").strip() != PENDING_STATE or not approver:
+		return
+
+	payload = build_attendance_regularization_approver_payload(doc, settings, approver=approver)
+	_send_approver_notification(
+		doc=doc,
+		approver_user=approver,
+		approver_email=payload["project_manager_email"],
+		payload=payload,
+		card_builder=build_attendance_regularization_approval_card,
+		summary_text=f"Attendance Regularization Approval Request: {doc.employee_name} ({doc.name})",
+		error_title=f"Teams Attendance Regularization Notification Failed ({doc.name})",
 	)
 
 
@@ -554,6 +648,53 @@ def build_expense_claim_employee_status_payload(doc, settings, employee_email: s
 		"action_by": doc.get("custom_teams_action_by") or doc.modified_by or "",
 		"action_source": doc.get("custom_teams_action_source") or "ERPNext",
 		"rejection_reason": (doc.get("custom_teams_rejection_reason") or "").strip(),
+	}
+
+
+def _format_time_value(value) -> str:
+	"""Render a Time field value (time, timedelta or string) as HH:MM for cards and webhook payloads."""
+	if not value:
+		return "-"
+	if hasattr(value, "total_seconds"):  # MariaDB returns TIME as timedelta
+		seconds = int(value.total_seconds()) % 86400
+		return f"{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}"
+	if hasattr(value, "strftime"):
+		return value.strftime("%H:%M")
+	return str(value)[:5] or "-"
+
+
+def build_attendance_regularization_approver_payload(doc, settings, approver: str | None = None) -> dict:
+	"""Build JSON payload for the Attendance Regularization Approver Adaptive Card."""
+	base_url = get_erpnext_base_url(settings)
+	approver_user = approver or resolve_leave_approver(doc)
+	approver_email = resolve_user_email(approver_user) if approver_user else ""
+	employee_email = resolve_employee_teams_email(doc.employee)
+	department = (frappe.db.get_value("Employee", doc.employee, "department") or "") if doc.employee else ""
+
+	return {
+		"event": "attendance_regularization_pending",
+		"doctype": "Attendance Regularization",
+		"attendance_regularization": doc.name,
+		"attendance_regularization_url": f"{base_url}/app/attendance-regularization/{doc.name}",
+		"employee": doc.employee,
+		"employee_name": doc.employee_name or doc.employee,
+		"employee_email": employee_email,
+		"department": department,
+		"from_date": str(doc.from_date) if doc.from_date else "",
+		"date": str(doc.date) if doc.date else "",
+		"from_date_formatted": formatdate(doc.from_date, "dd-MMM-yyyy") if doc.from_date else "-",
+		"date_formatted": formatdate(doc.date, "dd-MMM-yyyy") if doc.date else "-",
+		"attendance_status": doc.attendance_status or "",
+		"attendance_type": doc.attendance_type or "",
+		"is_work_from_home": cint(doc.is_work_from_home),
+		"in_time": _format_time_value(doc.in_time),
+		"out_time": _format_time_value(doc.out_time),
+		"reason": (doc.reason or "").strip() or "No reason provided",
+		"workflow_state": doc.get("workflow_state") or "",
+		"project_manager": approver_user,
+		"project_manager_email": approver_email,
+		"project_manager_name": get_fullname(approver_user) if approver_user else "",
+		"require_rejection_reason": cint(settings.require_rejection_reason),
 	}
 
 
