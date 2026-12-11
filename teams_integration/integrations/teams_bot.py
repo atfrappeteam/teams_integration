@@ -361,6 +361,45 @@ def send_bot_text_reply(service_url: str, conversation_id: str, text: str, setti
 		)
 
 
+def _build_kpi_strip(kpi_items: list[tuple[str, str]]) -> dict[str, Any]:
+	kpi_styles = [("accent", "Accent"), ("good", "Good"), ("warning", "Warning")]
+	return {
+		"type": "ColumnSet",
+		"spacing": "Medium",
+		"columns": [
+			{
+				"type": "Column",
+				"width": "stretch",
+				"items": [
+					{
+						"type": "Container",
+						"style": kpi_styles[idx % len(kpi_styles)][0],
+						"items": [
+							{
+								"type": "TextBlock",
+								"text": label,
+								"size": "Small",
+								"isSubtle": True,
+								"wrap": True,
+							},
+							{
+								"type": "TextBlock",
+								"text": value,
+								"weight": "Bolder",
+								"size": "Medium",
+								"color": kpi_styles[idx % len(kpi_styles)][1],
+								"spacing": "None",
+								"wrap": True,
+							},
+						],
+					}
+				],
+			}
+			for idx, (label, value) in enumerate(kpi_items)
+		],
+	}
+
+
 def _build_adaptive_card(
 	*,
 	title: str,
@@ -368,25 +407,66 @@ def _build_adaptive_card(
 	color: str,
 	facts: list[dict[str, str]],
 	actions: list[dict[str, Any]],
+	header_style: str = "accent",
+	badge_text: str = "",
+	kpi_items: list[tuple[str, str]] | None = None,
 	extra_body: list[dict[str, Any]] | None = None,
 	version: str = "1.4",
 ) -> dict[str, Any]:
+	header_columns: list[dict[str, Any]] = [
+		{
+			"type": "Column",
+			"width": "stretch",
+			"items": [
+				{
+					"type": "TextBlock",
+					"text": title,
+					"weight": "Bolder",
+					"size": "Medium",
+					"color": color,
+					"wrap": True,
+				},
+				{
+					"type": "TextBlock",
+					"text": subtitle,
+					"isSubtle": True,
+					"spacing": "None",
+					"wrap": True,
+				},
+			],
+		}
+	]
+	if badge_text:
+		header_columns.append(
+			{
+				"type": "Column",
+				"width": "auto",
+				"verticalContentAlignment": "Center",
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": badge_text,
+						"weight": "Bolder",
+						"size": "Medium",
+						"color": color,
+						"horizontalAlignment": "Right",
+					}
+				],
+			}
+		)
+
 	body: list[dict[str, Any]] = [
 		{
-			"type": "TextBlock",
-			"text": title,
-			"weight": "Bolder",
-			"size": "Medium",
-			"color": color,
-		},
-		{
-			"type": "TextBlock",
-			"text": subtitle,
-			"isSubtle": True,
-			"spacing": "None",
-		},
-		{"type": "FactSet", "separator": True, "facts": facts},
+			"type": "Container",
+			"style": header_style,
+			"bleed": True,
+			"items": [{"type": "ColumnSet", "columns": header_columns}],
+		}
 	]
+	if kpi_items:
+		body.append(_build_kpi_strip(kpi_items))
+	if facts:
+		body.append({"type": "FactSet", "separator": True, "spacing": "Medium", "facts": facts})
 	if extra_body:
 		body.extend(extra_body)
 
@@ -450,14 +530,10 @@ def _build_approval_card_actions(
 def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
 	"""Build an Adaptive Card v1.4 for Leave Approval with Approve and inline Reject Reason."""
 	leave_name = payload["leave_application"]
+	dept = payload.get("department") or "-"
 	facts = [
 		{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
-		{"title": "Department:", "value": payload.get("department") or "-"},
 		{"title": "Leave Type:", "value": payload["leave_type"]},
-		{"title": "From Date:", "value": payload["from_date_formatted"]},
-		{"title": "To Date:", "value": payload["to_date_formatted"]},
-		{"title": "Total Days:", "value": str(payload["total_leave_days"])},
-		{"title": "Leave Balance:", "value": str(payload.get("leave_balance", 0))},
 		{"title": "Reason:", "value": payload["reason"]},
 	]
 	actions = _build_approval_card_actions(
@@ -468,8 +544,15 @@ def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
 	)
 	return _build_adaptive_card(
 		title="New Leave Approval Request",
-		subtitle=f"Leave Application: {leave_name}",
+		subtitle=f"{leave_name} • {dept}",
 		color="Accent",
+		header_style="accent",
+		badge_text=f"{payload['total_leave_days']} Days",
+		kpi_items=[
+			("From Date", payload["from_date_formatted"]),
+			("To Date", payload["to_date_formatted"]),
+			("Leave Balance", str(payload.get("leave_balance", 0))),
+		],
 		facts=facts,
 		actions=actions,
 	)
@@ -480,6 +563,7 @@ def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
 	base_url = get_erpnext_base_url(settings)
 	status = doc.status
 	color = "Good" if status == "Approved" else "Attention"
+	header_style = "good" if status == "Approved" else "attention"
 	action_by = doc.get("custom_teams_action_by") or doc.modified_by or ""
 	action_by_name = get_fullname(action_by) if action_by else "-"
 	reason = (doc.get("custom_teams_rejection_reason") or "").strip()
@@ -487,10 +571,6 @@ def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
 	facts = [
 		{"title": "Employee:", "value": f"{doc.employee_name or doc.employee} ({doc.employee})"},
 		{"title": "Leave Type:", "value": doc.leave_type},
-		{"title": "From Date:", "value": formatdate(doc.from_date, "dd-MMM-yyyy")},
-		{"title": "To Date:", "value": formatdate(doc.to_date, "dd-MMM-yyyy")},
-		{"title": "Total Days:", "value": str(flt(doc.total_leave_days))},
-		{"title": "Status:", "value": status},
 		{"title": "Reviewed By:", "value": action_by_name},
 	]
 	if reason:
@@ -500,6 +580,13 @@ def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
 		title=f"Leave Application {status}",
 		subtitle=f"Leave Application: {doc.name}",
 		color=color,
+		header_style=header_style,
+		badge_text=status,
+		kpi_items=[
+			("From Date", formatdate(doc.from_date, "dd-MMM-yyyy")),
+			("To Date", formatdate(doc.to_date, "dd-MMM-yyyy")),
+			("Total Days", str(flt(doc.total_leave_days))),
+		],
 		facts=facts,
 		actions=[
 			{
@@ -515,13 +602,10 @@ def build_employee_status_card(payload: dict[str, Any]) -> dict[str, Any]:
 	"""Build an Adaptive Card notifying an employee that their Leave Application was Approved or Rejected."""
 	status = payload["status"]
 	color = "Good" if status == "Approved" else "Attention"
+	header_style = "good" if status == "Approved" else "attention"
 	facts = [
 		{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
 		{"title": "Leave Type:", "value": payload["leave_type"]},
-		{"title": "From Date:", "value": payload["from_date_formatted"]},
-		{"title": "To Date:", "value": payload["to_date_formatted"]},
-		{"title": "Total Days:", "value": str(payload["total_leave_days"])},
-		{"title": "Status:", "value": status},
 		{"title": "Reviewed By:", "value": payload.get("leave_approver_name") or payload.get("action_by") or "-"},
 	]
 	if payload.get("rejection_reason"):
@@ -531,6 +615,13 @@ def build_employee_status_card(payload: dict[str, Any]) -> dict[str, Any]:
 		title=f"Your Leave Application is {status}",
 		subtitle=f"Leave Application: {payload['leave_application']}",
 		color=color,
+		header_style=header_style,
+		badge_text=status,
+		kpi_items=[
+			("From Date", payload["from_date_formatted"]),
+			("To Date", payload["to_date_formatted"]),
+			("Total Days", str(payload["total_leave_days"])),
+		],
 		facts=facts,
 		actions=[
 			{
@@ -678,14 +769,10 @@ def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]
 	claim_name = payload["expense_claim"]
 	currency = payload.get("currency") or ""
 	prefix = f"{currency} " if currency else ""
+	dept = payload.get("department") or "-"
 	facts = [
 		{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
-		{"title": "Department:", "value": payload.get("department") or "-"},
 		{"title": "Posting Date:", "value": payload["posting_date_formatted"]},
-		{"title": "Claimed Amount:", "value": f"{prefix}{payload['total_claimed_amount']}"},
-		{"title": "Sanctioned Amount:", "value": f"{prefix}{payload['total_sanctioned_amount']}"},
-		{"title": "Grand Total:", "value": f"{prefix}{payload['grand_total']}"},
-		{"title": "Remarks:", "value": payload.get("remark") or "No remarks provided"},
 	]
 	expense_table = _build_expense_items_table(
 		payload.get("expense_items") or [],
@@ -693,7 +780,7 @@ def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]
 		total_count=payload.get("expense_items_total_count"),
 	)
 	if not expense_table:
-		facts.insert(6, {"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"})
+		facts.append({"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"})
 
 	actions = _build_approval_card_actions(
 		approve_data={"action": "Approve", "doctype": "Expense Claim", "expense_claim": claim_name},
@@ -703,8 +790,15 @@ def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]
 	)
 	return _build_adaptive_card(
 		title="New Expense Claim Approval Request",
-		subtitle=f"Expense Claim: {claim_name}",
+		subtitle=f"{claim_name} • {dept}",
 		color="Accent",
+		header_style="accent",
+		badge_text=f"{prefix}{payload['grand_total']}",
+		kpi_items=[
+			("Claimed", f"{prefix}{payload['total_claimed_amount']}"),
+			("Sanctioned", f"{prefix}{payload['total_sanctioned_amount']}"),
+			("Grand Total", f"{prefix}{payload['grand_total']}"),
+		],
 		facts=facts,
 		extra_body=expense_table,
 		actions=actions,
@@ -727,19 +821,18 @@ def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 	base_url = get_erpnext_base_url(settings)
 	decision = doc.approval_status or doc.status
 	color = "Good" if decision == "Approved" else "Attention"
+	header_style = "good" if decision == "Approved" else "attention"
 	action_by = doc.get("custom_teams_action_by") or doc.modified_by or ""
 	action_by_name = get_fullname(action_by) if action_by else "-"
 	reason = (doc.get("custom_teams_rejection_reason") or "").strip()
 	currency = (
 		frappe.get_cached_value("Company", doc.company, "default_currency") if getattr(doc, "company", None) else ""
 	) or ""
+	prefix = f"{currency} " if currency else ""
 
 	facts = [
 		{"title": "Employee:", "value": f"{doc.employee_name or doc.employee} ({doc.employee})"},
 		{"title": "Posting Date:", "value": formatdate(doc.posting_date, "dd-MMM-yyyy")},
-		{"title": "Claimed Amount:", "value": str(flt(doc.total_claimed_amount))},
-		{"title": "Sanctioned Amount:", "value": str(flt(doc.total_sanctioned_amount))},
-		{"title": "Approval Status:", "value": decision},
 		{"title": "Reviewed By:", "value": action_by_name},
 	]
 	if reason:
@@ -752,12 +845,19 @@ def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 		total_count=len(all_rows),
 	)
 	if not expense_table:
-		facts.insert(4, {"title": "Expenses:", "value": _format_doc_expense_summary(doc)})
+		facts.append({"title": "Expenses:", "value": _format_doc_expense_summary(doc)})
 
 	return _build_adaptive_card(
 		title=f"Expense Claim {decision}",
 		subtitle=f"Expense Claim: {doc.name}",
 		color=color,
+		header_style=header_style,
+		badge_text=decision,
+		kpi_items=[
+			("Claimed", f"{prefix}{flt(doc.total_claimed_amount)}"),
+			("Sanctioned", f"{prefix}{flt(doc.total_sanctioned_amount)}"),
+			("Grand Total", f"{prefix}{flt(doc.grand_total)}"),
+		],
 		facts=facts,
 		extra_body=expense_table,
 		actions=[
@@ -775,14 +875,12 @@ def build_expense_claim_employee_status_card(payload: dict[str, Any]) -> dict[st
 	"""Build an Adaptive Card notifying an employee that their Expense Claim was Approved or Rejected."""
 	decision = payload["approval_status"]
 	color = "Good" if decision == "Approved" else "Attention"
+	header_style = "good" if decision == "Approved" else "attention"
 	currency = payload.get("currency") or ""
 	prefix = f"{currency} " if currency else ""
 	facts = [
 		{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
 		{"title": "Posting Date:", "value": payload["posting_date_formatted"]},
-		{"title": "Claimed Amount:", "value": f"{prefix}{payload['total_claimed_amount']}"},
-		{"title": "Sanctioned Amount:", "value": f"{prefix}{payload['total_sanctioned_amount']}"},
-		{"title": "Approval Status:", "value": decision},
 		{"title": "Reviewed By:", "value": payload.get("expense_approver_name") or payload.get("action_by") or "-"},
 	]
 	if payload.get("rejection_reason"):
@@ -794,12 +892,19 @@ def build_expense_claim_employee_status_card(payload: dict[str, Any]) -> dict[st
 		total_count=payload.get("expense_items_total_count"),
 	)
 	if not expense_table:
-		facts.insert(4, {"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"})
+		facts.append({"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"})
 
 	return _build_adaptive_card(
 		title=f"Your Expense Claim is {decision}",
 		subtitle=f"Expense Claim: {payload['expense_claim']}",
 		color=color,
+		header_style=header_style,
+		badge_text=decision,
+		kpi_items=[
+			("Claimed", f"{prefix}{payload['total_claimed_amount']}"),
+			("Sanctioned", f"{prefix}{payload['total_sanctioned_amount']}"),
+			("Grand Total", f"{prefix}{payload['grand_total']}"),
+		],
 		facts=facts,
 		extra_body=expense_table,
 		actions=[
