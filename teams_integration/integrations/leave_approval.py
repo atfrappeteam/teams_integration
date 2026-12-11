@@ -179,10 +179,26 @@ def verify_doc_approver_identity(
 	approver_label: str,
 ) -> str:
 	"""Verify that the acting Microsoft Teams / API user matches the document's assigned approver."""
-	assigned_approver = doc.get(approver_field)
+	return verify_assigned_approver_identity(
+		doc.get(approver_field),
+		approver_email=approver_email,
+		approver_label=approver_label,
+		doc=doc,
+	)
+
+
+def verify_assigned_approver_identity(
+	assigned_approver: str | None,
+	*,
+	approver_email: str | None,
+	approver_label: str,
+	doc=None,
+) -> str:
+	"""Verify that the acting Microsoft Teams / API user matches the assigned approver User."""
 	if not assigned_approver:
+		context = f"{doc.doctype} {doc.name}" if doc else _("Document")
 		frappe.throw(
-			_("{0} {1} does not have an assigned {2}.").format(doc.doctype, doc.name, approver_label),
+			_("{0} does not have an assigned {1}.").format(context, approver_label),
 			frappe.ValidationError,
 		)
 
@@ -214,7 +230,7 @@ def verify_doc_approver_identity(
 	if candidate not in valid_identifiers:
 		frappe.throw(
 			_("User {0} is not the assigned {1} for {2}.").format(
-				approver_email, approver_label, doc.name
+				approver_email, approver_label, doc.name if doc else assigned_approver
 			),
 			frappe.PermissionError,
 		)
