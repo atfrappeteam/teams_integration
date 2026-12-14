@@ -165,6 +165,64 @@ def get_enabled_rules(doctype: str) -> list[frappe._dict]:
 # --------------------------------------------------------------------------- #
 # Condition matching
 # --------------------------------------------------------------------------- #
+def _parse_condition_value(condition_value: str):
+	"""Try to parse condition_value as a number; fall back to string."""
+	try:
+		if "." in condition_value:
+			return float(condition_value)
+		return int(condition_value)
+	except (ValueError, TypeError):
+		return condition_value
+
+
+def _evaluate_condition(actual, condition_type: str, condition_op: str, condition_value) -> bool:
+	"""Evaluate a condition like 'amount > 500' or 'status == Open'."""
+	# Convert to strings for comparison, but try numeric if both are numbers
+	try:
+		actual_num = float(actual)
+		value_num = float(condition_value)
+		is_numeric = True
+	except (ValueError, TypeError):
+		is_numeric = False
+		actual_num = None
+		value_num = None
+
+	if condition_op == "Equals":
+		if is_numeric:
+			return actual_num == value_num
+		return str(actual).lower() == str(condition_value).lower()
+
+	if condition_op == "Greater Than":
+		if is_numeric:
+			return actual_num > value_num
+		return str(actual) > str(condition_value)
+
+	if condition_op == "Less Than":
+		if is_numeric:
+			return actual_num < value_num
+		return str(actual) < str(condition_value)
+
+	if condition_op == "Greater Than or Equal":
+		if is_numeric:
+			return actual_num >= value_num
+		return str(actual) >= str(condition_value)
+
+	if condition_op == "Less Than or Equal":
+		if is_numeric:
+			return actual_num <= value_num
+		return str(actual) <= str(condition_value)
+
+	if condition_op == "Not Equal":
+		if is_numeric:
+			return actual_num != value_num
+		return str(actual).lower() != str(condition_value).lower()
+
+	# Default: Equals
+	if is_numeric:
+		return actual_num == value_num
+	return str(actual).lower() == str(condition_value).lower()
+
+
 def entry_matches(entry, doc, status_field: str) -> bool:
 	"""Return True when the document satisfies one rule row (state + doc status)."""
 	docstatus_rule = (entry.get("condition_docstatus") or "Any").strip()
@@ -177,13 +235,16 @@ def entry_matches(entry, doc, status_field: str) -> bool:
 	if not condition_value:
 		return False
 
-	if (entry.get("condition_type") or "").strip() == "Status":
+	condition_type = (entry.get("condition_type") or "").strip()
+	condition_op = (entry.get("condition") or "Equals").strip()
+
+	if condition_type == "Status":
 		fieldname = (status_field or "status").strip()
 		actual = str(doc.get(fieldname) or "").strip()
 	else:
 		actual = str(doc.get("workflow_state") or "").strip()
 
-	return actual.lower() == condition_value.lower()
+	return _evaluate_condition(actual, condition_type, condition_op, condition_value)
 
 
 def _trigger_value(entry) -> str:
