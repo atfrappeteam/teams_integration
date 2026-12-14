@@ -1153,6 +1153,16 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 
 	value = activity.get("value")
 	if isinstance(value, dict) and value.get("action"):
+		if value.get("event") == "teams_rule_decision":
+			from teams_integration.integrations.dynamic_notification import handle_rule_card_action
+
+			return handle_rule_card_action(
+				value=value,
+				responder_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+			)
 		if value.get("attendance_regularization") or value.get("doctype") == "Attendance Regularization":
 			return _handle_card_action(
 				activity=activity,

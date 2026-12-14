@@ -1,0 +1,81 @@
+{
+ "actions": [],
+ "creation": "2026-12-14 10:00:00",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "condition_type",
+  "condition_value",
+  "condition_docstatus",
+  "approver_type",
+  "approver_value"
+ ],
+ "fields": [
+  {
+   "default": "1",
+   "description": "Turn this single state rule on or off without deleting the row.",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Enabled"
+  },
+  {
+   "default": "Workflow State",
+   "description": "Compare the document's workflow_state, or one of its status fields.",
+   "fieldname": "condition_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Condition",
+   "options": "Workflow State\nStatus",
+   "reqd": 1
+  },
+  {
+   "description": "The state the document must be in, e.g. 'Pending Manager Approval' or status value 'Open'.",
+   "fieldname": "condition_value",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "State / Value",
+   "reqd": 1
+  },
+  {
+   "default": "Any",
+   "description": "Limit this row to Draft or Submitted documents.",
+   "fieldname": "condition_docstatus",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Doc Status",
+   "options": "Any\nDraft\nSubmitted"
+  },
+  {
+   "default": "User",
+   "description": "Who gets the Teams card when the document is in this state.",
+   "fieldname": "approver_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Approver Type",
+   "options": "User\nRole\nDocument Field\nEmployee Approver",
+   "reqd": 1
+  },
+  {
+   "description": "User: a User ID or email. Role: the role name. Document Field: a fieldname on the DocType (e.g. leave_approver). Employee Approver: the Employee field (blank = employee).",
+   "fieldname": "approver_value",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Approver"
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-14 12:07:58.199204",
+ "modified_by": "Administrator",
+ "module": "Team integration",
+ "name": "Teams Notification Rule Entry",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

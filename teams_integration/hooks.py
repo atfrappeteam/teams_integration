@@ -16,6 +16,11 @@ auth_hooks = [
 ]
 
 doc_events = {
+	# Dynamic, rule driven notifications: evaluated for every DocType that has
+	# at least one enabled Teams Notification Rule (see dynamic_notification.py).
+	"*": {
+		"on_update": "teams_integration.integrations.dynamic_notification.on_document_update",
+	},
 	"Leave Application": {
 		"on_update": "teams_integration.integrations.teams_notification.on_leave_application_update",
 		"on_submit": "teams_integration.integrations.teams_notification.on_leave_application_submit",

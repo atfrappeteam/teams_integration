@@ -1,0 +1,151 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-12-14 10:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "rule",
+  "target_doctype",
+  "document_name",
+  "recipient_email",
+  "col_break_log",
+  "recipient_user",
+  "trigger_value",
+  "status",
+  "sent_on",
+  "section_error",
+  "activity_id",
+  "conversation_id",
+  "service_url",
+  "error"
+ ],
+ "fields": [
+  {
+   "fieldname": "rule",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Rule",
+   "options": "Teams Notification Rule",
+   "search_index": 1
+  },
+  {
+   "fieldname": "target_doctype",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "DocType",
+   "options": "DocType"
+  },
+  {
+   "fieldname": "document_name",
+   "fieldtype": "Dynamic Link",
+   "in_list_view": 1,
+   "label": "Document",
+   "options": "target_doctype",
+   "search_index": 1
+  },
+  {
+   "fieldname": "recipient_email",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Recipient Email",
+   "search_index": 1
+  },
+  {
+   "fieldname": "col_break_log",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "recipient_user",
+   "fieldtype": "Link",
+   "label": "Recipient User",
+   "options": "User"
+  },
+  {
+   "description": "Workflow state / status value at the moment the rule fired.",
+   "fieldname": "trigger_value",
+   "fieldtype": "Data",
+   "label": "Trigger State / Status"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Status",
+   "options": "Sent\nFailed"
+  },
+  {
+   "fieldname": "sent_on",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Sent On"
+  },
+  {
+   "fieldname": "section_error",
+   "fieldtype": "Section Break",
+   "label": "Delivery Details"
+  },
+  {
+   "description": "Microsoft Teams Bot activity ID of the delivered card (Direct Bot mode only).",
+   "fieldname": "activity_id",
+   "fieldtype": "Data",
+   "label": "Teams Activity ID",
+   "length": 255
+  },
+  {
+   "fieldname": "conversation_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Teams Conversation ID",
+   "length": 255,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "service_url",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Teams Service URL",
+   "length": 255,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "error",
+   "fieldtype": "Small Text",
+   "label": "Error"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-14 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Team integration",
+ "name": "Teams Notification Log",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "HR Manager",
+   "share": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

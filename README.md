@@ -2,6 +2,21 @@
 
 Team Integration
 
+### Features
+
+- Direct Microsoft Teams Bot and Power Automate delivery modes
+- Approval Adaptive Cards (with Approve/Reject actions) for Leave Application,
+  Expense Claim and Attendance Regularization
+- **Dynamic notification rules** — send Teams cards for *any* DocType based on
+  workflow state / status, to a User, a Role, a document field or the Employee's
+  approver (see below)
+
+### Documentation
+
+- [Functional Documentation — Dynamic Microsoft Teams Notification Rules](docs/FUNCTIONAL_DOCUMENTATION.md)
+- [Direct Microsoft Teams Bot Setup](docs/DIRECT_TEAMS_BOT_SETUP.md)
+- [Power Automate Setup](docs/POWER_AUTOMATE_SETUP.md)
+
 ### Installation
 
 You can install this app using the [bench](https://github.com/frappe/bench) CLI:

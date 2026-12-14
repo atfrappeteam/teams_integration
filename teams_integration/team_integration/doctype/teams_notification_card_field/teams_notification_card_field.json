@@ -1,0 +1,47 @@
+{
+ "actions": [],
+ "creation": "2026-12-14 12:30:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "fieldname",
+  "label",
+  "table_columns"
+ ],
+ "fields": [
+  {
+   "description": "Field to show on the card. For a Table (child) field the whole child table is rendered.",
+   "fieldname": "fieldname",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Field",
+   "reqd": 1
+  },
+  {
+   "description": "Optional heading shown instead of the field's own label.",
+   "fieldname": "label",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Label"
+  },
+  {
+   "description": "Table fields only: comma separated child fieldnames to show as columns, e.g. item_code, qty, rate, amount. Leave empty for the first columns of the child table.",
+   "fieldname": "table_columns",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Table Columns"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-14 12:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Team integration",
+ "name": "Teams Notification Card Field",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
