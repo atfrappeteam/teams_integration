@@ -273,30 +273,113 @@ def add_teams_decision_comment(doc, target_status: str, approver_user: str, reas
 	doc.add_comment("Info", " ".join(note_parts))
 
 
-def resolve_workflow_action(doc, target_status: str) -> str:
-	"""Resolve the matching Frappe Workflow action for Approved/Rejected from the doc's current state."""
-	transitions = get_transitions(doc) or []
+def defined_workflow_transitions(doc) -> list[dict]:
+	"""Transitions the DocType's active Workflow defines for the doc's current state.
+
+	Role-independent, so it tells *"the workflow has finished"* apart from
+	*"this user's roles may not act here"* - :func:`get_transitions` filters by
+	the session user's roles and cannot make that distinction on its own.
+	"""
+	from frappe.model.workflow import is_transition_condition_satisfied
+
+	workflow = _workflow_of(doc)
+	if not workflow:
+		return []
+
+	current = str(doc.get(workflow.workflow_state_field) or "")
+	return [
+		transition.as_dict()
+		for transition in workflow.transitions
+		if str(transition.state or "") == current and is_transition_condition_satisfied(transition, doc)
+	]
+
+
+# Words that mark a transition as the "yes, keep going" / "no, stop it" branch.
+# Matching is on the action *and* the destination state, because workflows name
+# them either way ("Sign Off" → "Approved", or "Approve" → "Level 2").
+APPROVE_WORDS = ("approve", "approved", "approval", "accept", "accepted", "confirm", "confirmed")
+REJECT_WORDS = ("reject", "rejected", "decline", "declined", "deny", "denied", "cancel", "cancelled", "void")
+
+
+def _mentions(transition: dict, words: tuple[str, ...]) -> bool:
+	text = f"{transition.get('action') or ''} {transition.get('next_state') or ''}".lower()
+	return any(word in text for word in words)
+
+
+def resolve_workflow_action(doc, target_status: str, transitions: list[dict] | None = None) -> str:
+	"""Pick the Workflow action that moves ``doc`` one layer along its workflow.
+
+	**Approve never means "submit".** The card's DocType owns the workflow, so
+	the answer is read from it: the transition out of the *current* state is
+	applied, and whether that state is final (or hands over to the next set of
+	approvers, or submits) is the workflow's own configuration. With several
+	layers of approver each click stops at the next one.
+
+	``transitions`` may be passed in to reuse an already fetched (role filtered)
+	list; otherwise it is read from the session user's point of view.
+	"""
+	if transitions is None:
+		transitions = get_transitions(doc) or []
+
+	if not transitions:
+		frappe.throw(
+			_("{0} has no Workflow Action available from its current state, so it cannot be marked as {1}.").format(
+				doc.name, target_status
+			)
+		)
+
 	if target_status == "Approved":
-		preferred_actions = ("approve", "approved")
-		preferred_states = ("approved",)
+		# Never step into a reject branch when the approver said yes. If that
+		# leaves nothing, this state has no way forward for an approval - say so
+		# instead of quietly rejecting the document.
+		forward = [t for t in transitions if not _mentions(t, REJECT_WORDS)]
+
+		# 1. an action that reads like an approval: "Approve", "Sign Off", …
+		for transition in forward:
+			if _mentions({"action": transition.get("action")}, APPROVE_WORDS):
+				return transition["action"]
+
+		# 2. a destination that reads like an approval: "→ Approved"
+		for transition in forward:
+			if _mentions({"next_state": transition.get("next_state")}, APPROVE_WORDS):
+				return transition["action"]
+
+		# 3. only one way forward from here - that is the next layer, whatever
+		#    it happens to be called ("Send to Finance", "HR Review", …).
+		if len(forward) == 1:
+			return forward[0]["action"]
+
+		# 4. otherwise take the first transition that actually leaves this state.
+		current = str(current_workflow_state(doc) or "")
+		for transition in forward:
+			if str(transition.get("next_state") or "").strip() and str(transition.get("next_state")) != current:
+				return transition["action"]
 	else:
-		preferred_actions = ("reject", "rejected", "decline", "declined")
-		preferred_states = ("rejected",)
+		# 1. an action or destination that reads like a rejection.
+		for transition in transitions:
+			if _mentions(transition, REJECT_WORDS):
+				return transition["action"]
 
-	for t in transitions:
-		if (t.get("action") or "").strip().lower() in preferred_actions:
-			return t["action"]
-
-	for t in transitions:
-		if (t.get("next_state") or "").strip().lower() in preferred_states:
-			return t["action"]
-
-	available = ", ".join(sorted({t.get("action") for t in transitions if t.get("action")})) or "None"
+	available = ", ".join(sorted({t.get("action") for t in transitions if t.get("action")})) or _("None")
 	frappe.throw(
 		_("No valid Workflow Action found to mark {0} as {1}. Available actions: {2}").format(
 			doc.name, target_status, available
 		)
 	)
+
+
+def current_workflow_state(doc) -> str:
+	"""Value of the DocType's Workflow state field right now."""
+	workflow = _workflow_of(doc)
+	if not workflow:
+		return str(doc.get("workflow_state") or "")
+	return str(doc.get(workflow.workflow_state_field) or "")
+
+
+def _workflow_of(doc):
+	"""The DocType's active Workflow, or ``None`` when it does not use one."""
+	workflow_name = get_workflow_name(doc.doctype)
+	return frappe.get_cached_doc("Workflow", workflow_name) if workflow_name else None
 
 
 def _apply_decision_to_doc(

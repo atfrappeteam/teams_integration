@@ -118,7 +118,7 @@ The rule engine is an **additional, configurable layer** — see
 | **Last Notified On** | Datetime (read-only) | – | Timestamp of the most recent successful delivery from this table. |
 | **Rules** | Table | ✓ | The state → approver rows (§4.2). At least one row is required. |
 | **Card Fields** | Table | – | **Pick which fields appear on the Teams card**, in order. Each row chooses one field; child-table (Table) fields render as a table with the columns you choose. Leave empty to auto-show the first 10 filled scalar fields. |
-| **Show Approve / Reject Buttons** | Check | – | Add **Approve** and **Reject** buttons to the card. Works with the DocType's Workflow when one exists; otherwise the status values below are written to the Status Field. |
+| **Show Approve / Reject Buttons** | Check | – | Add **Approve** and **Reject** buttons to the card. With a Workflow the click advances the DocType's **current** state by exactly one layer (§4.5); without one, the status values below are written to the Status Field. |
 | **Status Value on Approve** | Data | – | *When enabled above and no Workflow:* value written to Status Field on Approve. |
 | **Status Value on Reject** | Data | – | *When enabled above and no Workflow:* value written to Status Field on Reject. |
 | **Submit on Approve** | Check | – | *When enabled above and no Workflow:* also submit the document after Approve (draft documents only). |
@@ -202,9 +202,44 @@ Enable **Show Approve / Reject Buttons** to add decision buttons to every card p
 | **Status Value on Reject** | No Workflow on the DocType | Value written to **Status Field** when Reject is clicked. |
 | **Submit on Approve** | No Workflow, draft documents | Also submits the document after setting the status. |
 
-**With a Workflow:** the buttons simply fire the DocType's Workflow transition that moves the document to **Approved** or **Rejected** (the engine finds the correct transition automatically, like the built-in Leave/Attendance flows).
+**With a Workflow — Approve does *not* mean "submit".** The card only knows which
+document it is about; the DocType's **active Workflow** decides what a click means.
+The engine reads the transition out of the document's **current state** and applies
+exactly that one, so with several layers of approver each click moves the document a
+single layer:
 
-**Without a Workflow:** the engine writes the configured status values to the **Status Field** and optionally submits. The approver must be one of the people the rule actually notified (checked via the log + current row recipients).
+| Document state (example workflow) | Approve does | Who is notified next |
+|---|---|---|
+| `Pending Manager Approval` | → `Manager Approved` | the HR layer (state `Pending For HR Approval` fires its own rule row) |
+| `Manager Approved` | → `Pending For HR Approval` | HR |
+| `Pending For HR Approval` | → `Approved By HR` (terminal) | nobody — the workflow is finished |
+
+Rules the resolver follows when picking the transition:
+
+1. **Never a reject branch.** A *Decline / Reject / Cancel* transition is skipped even
+   when Approve is clicked and it is listed first.
+2. An action or destination that reads like an approval wins (`Approve`, `Sign Off`, `→ Approved`).
+3. Otherwise, **if there is exactly one way forward from the state, that is the next
+   layer** — whatever it is called (`Send to Finance`, `HR Review`, `Submit To HR`, …).
+4. Otherwise the first transition that actually leaves the current state is taken.
+5. If the state has **no forward transition at all**, the click is refused with a
+   message listing the actions that *are* available — the document is never silently
+   rejected, and never submitted just because the button said Approve.
+
+Whether a state submits the document, hands it to the next approver or closes it is
+therefore entirely the workflow's configuration — change the Workflow, not the app.
+
+**Terminal state:** a second click on an already-finished document returns
+`already_processed: true` with the current status instead of an error.
+
+**Role check:** transitions are filtered by the acting approver's roles. If the
+workflow defines a transition out of this state but the clicker's roles are not
+allowed to take it, a clear `PermissionError` is raised rather than the state being
+advanced anyway.
+
+**Without a Workflow:** the engine writes the configured status values to the **Status
+Field** and optionally submits (**Submit on Approve**). The approver must be one of the
+people the rule actually notified (checked via the log + current row recipients).
 
 **Security:** the decision endpoint verifies the acting Microsoft Teams user matches a notified approver (User email / Teams mapping / Graph lookup). Unauthorized clicks are rejected.
 
@@ -269,6 +304,29 @@ Delivery
         │
         ▼
 Teams Notification Log row (Sent / Failed) + table "Last Notified On"
+```
+
+### When Approve / Reject is clicked
+
+```
+Card button  →  POST teams_rule_decision  (or the built-in Leave/Expense/Attendance API)
+        │  • verify the clicker is a notified approver of this document
+        │  • verify the rule has Show Approve / Reject Buttons enabled
+        │  • lock the row (for_update) to stop double clicks
+        ▼
+Does the DocType have an active Workflow?
+   ├─ YES → read the transition out of the document's CURRENT state and apply it
+   │        • Approve  → the one forward transition  (one layer per click; the next
+   │                     layer's rule row fires and its approvers get notified)
+   │        • Reject   → the workflow's reject branch
+   │        • no forward transition → already_processed (nothing left to do)
+   │        • state not allowed for this user's roles → PermissionError
+   │        • never submits on its own: submitting is the workflow's own final step
+   └─ NO  → write Status Value on Approve / Reject to the Status Field,
+            optionally submit when Submit on Approve is ticked
+        ▼
+audit fields (custom_teams_action_by / _on / _source), an Info comment,
+card updated in-place with the new state, and the next layer notified.
 ```
 
 ### Failure handling
@@ -401,6 +459,7 @@ cards apart from real ones (`event = "teams_notification_rule"`). Decision click
 | `teams_integration/hooks.py` | Registers the wildcard `doc_events` hook. |
 | `teams_integration/integrations/teams_bot.py` | Bot delivery + card renderer (reused). |
 | `teams_integration/integrations/power_automate.py` | Webhook delivery + settings (reused). |
+| `teams_integration/integrations/leave_approval.py` | Built-in Leave decision **and** the workflow resolver (`resolve_workflow_action`, `defined_workflow_transitions`, `current_workflow_state`) shared by every rule card (§4.5). |
 | `teams_integration/integrations/printing.py` | Print formats, signed tokens, login-free URLs, `download_print_pdf` API (§4.6). |
 | `teams_integration/integrations/teams_print.py` | Card-side Print action, format picker and result card (§4.6). |
 | `teams_integration/www/teams-print/` | The public `/teams-print` page (§4.6). |
@@ -458,6 +517,9 @@ Both layers read the same **Teams Integration Settings**, so a single switch
 | Where do I see errors? | **Teams Notification Log → Error** column, and **Error Log** (`Teams Notification Rule …`). |
 | How do I re-send to someone? | Delete their log row and re-save the document, or enable **Allow Repeat Notifications**. |
 | No **Print** button on a card | The DocType has no enabled Print Format record. Create one (Print Format → DocType = …, **Disabled** unticked). `Standard` alone does not switch the button on. |
+| *Approve* used to submit the document | It no longer does when the DocType has an active Workflow: it applies only the transition out of the **current** state, so each click moves one approver layer (§4.5). To get single-step approval, make the workflow's first approve transition land on the final state. |
+| *Approve* says *"has already been processed"* | The document is in a terminal workflow state — nothing is left to transition. This is not an error. |
+| *Approve* says the state *"your roles are not allowed to act on"* | The workflow defines a transition there, but the clicking user's roles do not match the transition's **Allowed** role. Act as a user with that role. |
 | Print link says *"no longer valid"* | The token expired (default 30 days, `teams_print_token_ttl_days`) or the card linked another document. Send the card again. |
 
 ---
@@ -490,3 +552,19 @@ They cover the enabled-format list and its gating, the signed token (round trip,
 scoping, forgery, expiry), URL building, guest vs. signed-in authorization, the
 `/teams-print` page (list, preview, error paths) and the `download_print_pdf`
 endpoint.
+
+Workflow-driven decisions (§4.5) are covered by one more module — 14 tests:
+
+```bash
+bench --site <site> run-tests --module teams_integration.integrations.test_workflow_decision --skip-before-tests
+```
+
+It pins `resolve_workflow_action` down with explicit transition lists: multi-layer
+approval stops at the next layer, a reject branch is never taken on Approve, a
+single forward transition is used verbatim, neutral transitions fall back to
+"first state that actually changes", reject picks the reject branch by action *or*
+destination state, and a state with no forward path refuses instead of guessing.
+It also checks `defined_workflow_transitions` returns `[]` for a DocType without a
+workflow, and runs a property pass over every active Workflow on the site: from
+each state Approve must name one of that state's own transitions and never a
+reject one while a forward one exists.

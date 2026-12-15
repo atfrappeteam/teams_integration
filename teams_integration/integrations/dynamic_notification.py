@@ -21,13 +21,20 @@ is also used to avoid sending the same card twice.
 
 import frappe
 from frappe import _
-from frappe.model.workflow import apply_workflow, get_workflow_name
+from frappe.model.workflow import (
+	WorkflowStateError,
+	apply_workflow,
+	get_transitions,
+	get_workflow_name,
+)
 from frappe.utils import cint, now_datetime
 
 from teams_integration.integrations.leave_approval import (
 	ACTION_TO_STATUS,
 	add_teams_decision_comment,
 	apply_teams_audit_fields,
+	current_workflow_state,
+	defined_workflow_transitions,
 	resolve_workflow_action,
 	_validate_settings_and_secret,
 )
@@ -1038,8 +1045,41 @@ def _decision_user(user: str | None, email: str) -> str:
 	)
 
 
+def _allowed_workflow_transitions(doc) -> list[dict]:
+	"""Transitions the session user may take from the doc's current state.
+
+	``get_transitions`` filters by role, so an empty result is ambiguous: either
+	the workflow is finished, or this approver's roles are not allowed to act
+	here. The role-independent list settles it.
+	"""
+	try:
+		allowed = get_transitions(doc) or []
+	except WorkflowStateError:
+		frappe.throw(
+			_("{0} has no Workflow State set, so the decision cannot be applied.").format(doc.name)
+		)
+
+	if not allowed and defined_workflow_transitions(doc):
+		frappe.throw(
+			_("{0} is in state '{1}', which your roles are not allowed to act on.").format(
+				doc.name, current_workflow_state(doc)
+			),
+			frappe.PermissionError,
+		)
+
+	return allowed
+
+
 def _apply_rule_decision(config, doc, target_status, approver_user, action_time, reason, comments):
-	"""Apply the decision: Workflow transition, or configured status values."""
+	"""Apply the decision: advance the DocType's Workflow one layer, or write the configured status.
+
+	When the DocType has an active Workflow the card never decides on its own
+	whether the document is finished: the transition out of the *current* state
+	does. So **Approve** moves to whatever the workflow says comes next - a
+	second layer of approver, or the final state (which is where the workflow
+	itself says the document gets submitted). **Reject** takes the workflow's
+	reject branch.
+	"""
 	workflow_name = get_workflow_name(doc.doctype)
 	status_field = (config.get("status_field") or "status").strip()
 
@@ -1058,13 +1098,25 @@ def _apply_rule_decision(config, doc, target_status, approver_user, action_time,
 				"docstatus": cint(doc.get("docstatus")),
 			}
 
+		transitions = None
+	else:
+		transitions = _allowed_workflow_transitions(doc)
+		if not transitions:
+			# Terminal state: the workflow has nothing left to apply, so a
+			# second click is a no-op instead of an error.
+			return {
+				"already_processed": True,
+				"status": str(doc.get(status_field) or current_workflow_state(doc) or ""),
+				"docstatus": cint(doc.get("docstatus")),
+			}
+
 	apply_teams_audit_fields(doc, target_status, approver_user, action_time, reason)
 	doc.flags.ignore_permissions = True
 
 	if workflow_name:
 		doc.save(ignore_permissions=True)
-		apply_workflow(doc, resolve_workflow_action(doc, target_status))
-		new_status = str(doc.get("workflow_state") or doc.get(status_field) or "")
+		apply_workflow(doc, resolve_workflow_action(doc, target_status, transitions))
+		new_status = str(current_workflow_state(doc) or doc.get(status_field) or "")
 	else:
 		doc.set(status_field, target_value)
 		if cint(config.get("submit_on_approve")) and target_status == "Approved" and cint(doc.docstatus) == 0:
