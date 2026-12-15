@@ -1,5 +1,6 @@
 # Microsoft Power Automate & Teams Setup Guide
 
+
 This guide connects the `teams_integration` Frappe/ERPNext app to Microsoft Teams using **Power Automate**.
 
 ---
