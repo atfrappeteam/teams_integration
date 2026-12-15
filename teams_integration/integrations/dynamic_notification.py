@@ -1297,9 +1297,11 @@ def _sync_rule_cards(
 ) -> None:
 	"""Replace every delivered card of this document with the resolved card."""
 	try:
-		if _use_builtin_card(config) and doc.doctype == "Attendance Regularization":
-			card = _build_builtin_rule_card(config, doc, settings, decided=result)
-		elif _use_builtin_card(config) and (result.get("status") or "") in ("Approved", "Rejected"):
+		if _use_builtin_card(config):
+			# Always keep the tailored "powercard" design for built-in doctypes.
+			# The decision may land in a workflow state that is not literally
+			# "Approved"/"Rejected" (e.g. multi-level workflows), so do not gate
+			# this on the status string.
 			card = _build_builtin_rule_card(config, doc, settings, decided=result)
 		else:
 			card = build_rule_card(build_resolved_payload(config, doc, result, settings))
