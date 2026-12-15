@@ -82,6 +82,14 @@ def on_interview_after_insert(doc, method=None):
 	except Exception:
 		pass
 
+	_send_teams_bell_notifications(
+		doc=doc,
+		interviewer_emails=interviewer_emails,
+		applicant_name=applicant_name,
+		join_url=join_url,
+		settings=settings,
+	)
+
 
 def _get_interviewer_emails(doc) -> list[str]:
 	"""Extract unique interviewer emails from the interview_details child table."""
@@ -289,3 +297,66 @@ def _send_meeting_link_to_applicant(
 		reference_doctype=doc.doctype,
 		reference_name=doc.name,
 	)
+
+
+def _send_teams_bell_notifications(
+	doc,
+	interviewer_emails: list[str],
+	applicant_name: str | None,
+	join_url: str,
+	settings,
+) -> None:
+	"""Send a Microsoft Teams Activity Feed (bell icon) notification to each interviewer."""
+	try:
+		token = get_graph_access_token(settings)
+	except Exception:
+		frappe.log_error(
+			title="Teams Interview Bell Notification Token Error",
+			message=frappe.get_traceback(),
+		)
+		return
+
+	timeout = cint(settings.request_timeout_seconds) or 15
+	headers = {
+		"Authorization": f"Bearer {token}",
+		"Content-Type": "application/json",
+	}
+
+	interview_round = doc.get("custom_interview_round_name") or doc.get("interview_round") or _("Interview")
+	applicant_display = applicant_name or doc.get("job_applicant") or doc.name
+	scheduled_date = format_date(doc.scheduled_on)
+	from_time = format_time(doc.from_time)
+	to_time = format_time(doc.to_time)
+
+	payload = {
+		"topic": {
+			"source": "text",
+			"value": f"{interview_round} - {applicant_display}",
+			"webUrl": join_url,
+		},
+		"activityType": "interviewScheduled",
+		"previewText": {
+			"content": f"Interview scheduled on {scheduled_date} ({from_time} - {to_time})",
+		},
+	}
+
+	for email in interviewer_emails:
+		try:
+			aad_user = lookup_aad_user(email, settings)
+			user_id = (aad_user or {}).get("id") or email
+			resp = requests.post(
+				f"https://graph.microsoft.com/v1.0/users/{quote(user_id)}/teamwork/sendActivityNotification",
+				headers=headers,
+				json=payload,
+				timeout=timeout,
+			)
+			if not resp.ok:
+				frappe.log_error(
+					title="Teams Interview Bell Notification Error",
+					message=f"User: {email}\nStatus: {resp.status_code}\nResponse: {resp.text[:500]}",
+				)
+		except Exception:
+			frappe.log_error(
+				title="Teams Interview Bell Notification Error",
+				message=frappe.get_traceback(),
+			)
