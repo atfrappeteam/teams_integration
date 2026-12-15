@@ -1,86 +1,104 @@
-# Direct Microsoft Teams Bot Setup Guide (100% Free — No Power Automate)
+# Direct Microsoft Teams Bot Setup Guide (100% Free — No Azure Subscription)
 
-This mode connects ERPNext **directly** to Microsoft Teams using an **Azure Bot (Free F0 tier)**. Approvers receive Leave Approval Adaptive Cards in Teams and click **Approve** or **Reject** directly inside the card (which updates in-place).
+This guide covers the complete end-to-end setup for connecting ERPNext **Leave Application** and **Expense Claim** approvals directly to Microsoft Teams using a **free Teams-managed bot** (no Azure subscription and no Power Automate license required).
 
 ---
 
-## Step 1: Create a Free Azure Bot in Azure Portal
+## Step 1: Get Your Microsoft Tenant ID
 
-1. Sign in to **https://portal.azure.com** with your Microsoft 365 / Azure account.
-2. Search **`Azure Bot`** in the top bar -> click **+ Create**.
-3. Fill in:
-   - **Bot handle:** e.g. `erpnext-leave-bot`
-   - **Pricing:** click **Change plan** -> choose **F0 (Free)**
-   - **Type of App:** **Single Tenant**
-   - **Creation type:** **Create new Microsoft App ID**
-4. Click **Review + create** -> **Create**.
+1. Open **Microsoft Entra Admin Center**: https://entra.microsoft.com
+2. Sign in with your Microsoft 365 account.
+3. On the **Overview** page, copy your **Tenant ID** (Directory ID).
 
-### Configure the Bot & Copy Credentials
-Open your newly created **Azure Bot** resource:
+---
 
-1. **Channels:**
-   - Go to **Channels** -> click the **Microsoft Teams** icon -> accept terms -> click **Apply**.
-2. **Configuration:**
-   - Copy **Microsoft App ID** and **App Tenant ID**.
-   - Paste **Messaging endpoint**:
+## Step 2: Create the Bot in Teams Developer Portal (Free)
+
+1. Open **Teams Developer Portal -> Bot management**: https://dev.teams.microsoft.com/tools/bots
+2. Click **+ New bot** (under **Teams-managed bots**):
+   - **Name:** `ERPNext Leave Bot`
+   - Click **Add**.
+3. Open the created bot and copy its **Bot ID** (shown in the browser URL or bot list—this is your **Bot App (Client) ID**).
+4. Go to **Configure**:
+   - **Endpoint address:**
      ```text
-     https://hrms-uat.assimilate.co.in/api/method/teams_integration.integrations.teams_bot.messages
+     https://<your-erpnext-domain>/api/method/teams_integration.integrations.teams_bot.messages
      ```
-     Click **Apply**.
-   - Click **Manage Password** next to **Microsoft App ID** (this opens **Microsoft Entra ID -> Certificates & secrets**):
-     - Click **+ New client secret** -> enter a description -> **Add**.
-     - Copy the secret **Value** immediately (you cannot view it again later).
+     *(Example: `https://hrms-uat.assimilate.co.in/api/method/teams_integration.integrations.teams_bot.messages`)*
+   - Click **Save**.
+5. Go to **Channels** -> enable **Microsoft Teams**.
+6. Go to **Client secrets** -> click **Add a client secret** -> copy the secret **Value** immediately.
 
 ---
 
-## Step 2: Grant Microsoft Graph Permissions (Recommended)
+## Step 3: Grant Microsoft Graph Permissions (Auto-Install & Auto-Messaging)
 
-Granting these two permissions allows ERPNext to message any Leave Approver or Employee by email **even if they have never opened the bot before**:
+Granting these two permissions allows ERPNext to look up any manager or employee by email, automatically install the bot in their Teams, and send cards without them having to message the bot first:
 
-1. Still in the Entra ID App Registration (from Step 1), click **API permissions** -> **+ Add a permission**.
-2. Choose **Microsoft Graph** -> **Application permissions**.
-3. Add:
+1. Open your bot's **API permissions** page in Microsoft Entra:
+   ```text
+   https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/CallAnAPI/appId/<YOUR_BOT_APP_ID>
+   ```
+2. Click **+ Add a permission** -> **Microsoft Graph** -> **Application permissions**.
+3. Add both:
    - `User.Read.All`
    - `TeamsAppInstallation.ReadWriteForUser.All`
-4. Click **Grant admin consent for \<Your Organization\>** (must be done by a Microsoft 365 Global/App Admin).
-
-*(If you skip Graph permissions during initial testing, any user can simply open the bot in Teams and send `hi` or `link their.email@domain.com` once to register their chat.)*
+4. Click **Grant admin consent for \<Your Organization\>** (must be clicked by a Microsoft 365 **Global Admin**) and confirm both show green checkmarks (**Granted**).
 
 ---
 
-## Step 3: Configure ERPNext & Download the Teams App `.zip`
+## Step 4: Configure ERPNext & Download the Teams App `.zip`
 
-1. In ERPNext, open **Teams Integration Settings** (`/app/teams-integration-settings`):
+1. In ERPNext, open **Teams Integration Settings**:
+   ```text
+   https://<your-erpnext-domain>/app/teams-integration-settings
+   ```
+2. Fill in:
    - **Enable Teams Integration:** Checked
    - **Integration Mode:** `Direct Microsoft Teams Bot`
-   - **Microsoft Tenant ID:** Paste **App Tenant ID**
-   - **Bot App (Client) ID:** Paste **Microsoft App ID**
-   - **Bot App Client Secret:** Paste the client secret **Value**
-   - **ERPNext Public Base URL:** `https://hrms-uat.assimilate.co.in`
+   - **Microsoft Tenant ID:** *(from Step 1)*
+   - **Bot App (Client) ID:** *(Bot ID from Step 2)*
+   - **Bot App Client Secret:** *(Client secret Value from Step 2)*
+   - **ERPNext Public Base URL:** `https://<your-erpnext-domain>`
    - **Verify Microsoft Bot JWT Signature:** Checked
-2. Click **Save**.
-3. Click the **Download Teams App Package (.zip)** button at the top of the form to download `erpnext-teams-leave-bot.zip`.
+   - **Notify Employee on Approval / Rejection:** Checked
+3. Click **Save**.
+4. Click **Download Teams App Package (.zip)** at the top right to download `erpnext-teams-leave-bot.zip`.
 
 ---
 
-## Step 4: Upload the App to Microsoft Teams
+## Step 5: Upload & Publish the App in Teams Admin Center
 
-### Option A — Company-wide via Teams Admin Center (Recommended)
-1. Open **https://admin.teams.microsoft.com**.
-2. Go to **Teams apps -> Manage apps -> + Upload new app** -> upload `erpnext-teams-leave-bot.zip`.
-3. Open the uploaded app in **Manage apps**, copy its **App ID** (the Teams catalog GUID), and paste it into **Teams App Catalog ID (Optional)** in ERPNext **Teams Integration Settings** -> **Save**.
-
-### Option B — Quick Personal Test (Sideload in Teams)
-1. In Microsoft Teams, click **Apps** (bottom-left) -> **Manage your apps** -> **Upload an app** -> **Upload a custom app** -> select `erpnext-teams-leave-bot.zip` -> click **Add**.
-2. Open the chat with **ERPNext Leave Bot** and send `hi` (or `link your.email@yourdomain.com` if Graph permissions aren't enabled yet).
+1. Open **Teams Admin Center -> Manage apps** (requires **Teams Admin** or **Global Admin**):
+   https://admin.teams.microsoft.com/policies/manage-apps
+2. Click **+ Upload new app** -> upload `erpnext-teams-leave-bot.zip` (or if submitted by a user, open `ERPNext Leave Bot` and click **Publish**).
+3. On the `ERPNext Leave Bot` details page:
+   - Confirm **Publishing status** = `Published`, **Status** = `Allowed`, **Available to** = `Everyone`.
+   - Copy the **App ID** (Teams Catalog GUID) shown on that page.
+4. Paste that **App ID** into ERPNext **Teams Integration Settings -> Teams App Catalog ID (Optional)** -> **Save**.
+5. *(Optional)* To auto-pin/install for all users in Teams:
+   - Open **App setup policies**: https://admin.teams.microsoft.com/policies/app-setup
+   - Open **Global (Org-wide default)** -> **Installed apps** -> **+ Add apps** -> add `ERPNext Leave Bot` -> **Save**.
+6. *(Optional)* Direct install link for any user:
+   ```text
+   https://teams.microsoft.com/l/app/<TEAMS_APP_CATALOG_ID>
+   ```
 
 ---
 
-## Step 5: Test End-to-End
+## Step 6: Supported Workflows & Testing
 
-1. Create and **Save** a new **Leave Application** (`Status = Open`) in ERPNext with a **Leave Approver** whose email matches their Microsoft 365 login.
+### 1. Leave Application
+1. Create and **Save** a **Leave Application** (`Status = Open`) with a **Leave Approver** whose email matches their Microsoft 365 login.
 2. The Leave Approver receives the **New Leave Approval Request** Adaptive Card in Teams.
-3. Click **Approve** (or **Reject** -> enter reason -> **Confirm Reject**):
-   - ERPNext submits the Leave Application (`Approved` or `Rejected`).
+3. Click **Approve** or **Reject** (enter reason -> **Confirm Reject**):
+   - ERPNext submits the Leave Application (`Approved` or `Rejected`, supporting active Frappe Workflows).
    - The Teams card updates in-place removing the action buttons.
    - The employee receives a status notification card in Teams.
+
+### 2. Expense Claim
+1. Create and **Save** a **Draft Expense Claim** (`Approval Status = Draft`) with **Expense Approver** set.
+2. The Expense Approver receives the **New Expense Claim Approval Request** Adaptive Card in Teams with KPI totals and an **Expenses Table** (`Date`, `Type`, `File`, `Description`, `Amount`, `Sanctioned`).
+3. Click **Approve** or **Reject**:
+   - ERPNext submits the Expense Claim (`Approved` or `Rejected`).
+   - The Teams card updates in-place and notifies the employee.

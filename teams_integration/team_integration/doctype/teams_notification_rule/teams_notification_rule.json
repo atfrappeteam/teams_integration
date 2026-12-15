@@ -1,0 +1,224 @@
+{
+ "actions": [],
+ "autoname": "field:target_doctype",
+ "creation": "2026-12-14 10:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "target_doctype",
+  "enabled",
+  "col_break_top",
+  "status_field",
+  "last_notified_on",
+  "section_rules",
+  "rules",
+  "section_card_fields",
+  "card_fields",
+  "section_approval",
+  "show_approve_reject",
+  "approve_status_value",
+  "reject_status_value",
+  "col_break_approval",
+  "submit_on_approve",
+  "use_builtin_template",
+  "section_notification",
+  "card_title",
+  "custom_message",
+  "webhook_url",
+  "col_break_notification",
+  "allow_repeat",
+  "section_test",
+  "send_test"
+ ],
+ "fields": [
+  {
+   "description": "DocType this configuration listens to. One configuration per DocType (it is also the record name).",
+   "fieldname": "target_doctype",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "DocType",
+   "options": "DocType",
+   "reqd": 1
+  },
+  {
+   "default": "1",
+   "description": "Master switch - turn every notification rule of this DocType on or off at once.",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Enabled"
+  },
+  {
+   "fieldname": "col_break_top",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "status",
+   "description": "Which document field rows with Condition Type = 'Status' compare against, e.g. status, approval_status.",
+   "fieldname": "status_field",
+   "fieldtype": "Data",
+   "label": "Status Field"
+  },
+  {
+   "description": "When the last Teams card was delivered by any rule of this DocType.",
+   "fieldname": "last_notified_on",
+   "fieldtype": "Datetime",
+   "label": "Last Notified On",
+   "read_only": 1
+  },
+  {
+   "description": "Add one row per state, like a workflow: when the document is in this state, notify the configured approver.",
+   "fieldname": "section_rules",
+   "fieldtype": "Section Break",
+   "label": "Rules (State -> Approver)"
+  },
+  {
+   "fieldname": "rules",
+   "fieldtype": "Table",
+   "label": "Rules",
+   "options": "Teams Notification Rule Entry",
+   "reqd": 1
+  },
+  {
+   "fieldname": "section_card_fields",
+   "fieldtype": "Section Break",
+   "label": "Card Fields (which fields appear on the Teams card)"
+  },
+  {
+   "description": "Pick the fields to show on the card, in order. Table (child) fields render as a table with the columns you choose. Leave empty to auto-show the first 10 filled fields.",
+   "fieldname": "card_fields",
+   "fieldtype": "Table",
+   "label": "Card Fields",
+   "options": "Teams Notification Card Field"
+  },
+  {
+   "fieldname": "section_approval",
+   "fieldtype": "Section Break",
+   "label": "Approve / Reject Buttons"
+  },
+  {
+   "default": "0",
+   "description": "Show Approve and Reject buttons on the card. Works with the DocType's Workflow when one exists; otherwise the status values below are used.",
+   "fieldname": "show_approve_reject",
+   "fieldtype": "Check",
+   "label": "Show Approve / Reject Buttons"
+  },
+  {
+   "depends_on": "eval:doc.show_approve_reject",
+   "description": "Value set on the Status Field when Approve is clicked (used when the DocType has no Workflow).",
+   "fieldname": "approve_status_value",
+   "fieldtype": "Data",
+   "label": "Status Value on Approve"
+  },
+  {
+   "depends_on": "eval:doc.show_approve_reject",
+   "description": "Value set on the Status Field when Reject is clicked (used when the DocType has no Workflow).",
+   "fieldname": "reject_status_value",
+   "fieldtype": "Data",
+   "label": "Status Value on Reject"
+  },
+  {
+   "fieldname": "col_break_approval",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.show_approve_reject",
+   "description": "Also submit the document after Approve (no-Workflow DocTypes, draft documents only).",
+   "fieldname": "submit_on_approve",
+   "fieldtype": "Check",
+   "label": "Submit on Approve"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:['Leave Application','Expense Claim','Attendance Regularization'].includes(doc.target_doctype)",
+   "description": "For Leave Application, Expense Claim and Attendance Regularization, use the built-in modern approval card (KPIs, badge, specialized tables) instead of the generic rule card. Approve/Reject still follows this rule's workflow.",
+   "fieldname": "use_builtin_template",
+   "fieldtype": "Check",
+   "label": "Use Built-in Card Template"
+  },
+  {
+   "fieldname": "section_notification",
+   "fieldtype": "Section Break",
+   "label": "Notification Content"
+  },
+  {
+   "description": "Optional card heading. Defaults to '<DocType> Notification'.",
+   "fieldname": "card_title",
+   "fieldtype": "Data",
+   "label": "Card Title"
+  },
+  {
+   "description": "Optional message shown on every card of this DocType.",
+   "fieldname": "custom_message",
+   "fieldtype": "Small Text",
+   "label": "Custom Message"
+  },
+  {
+   "description": "Power Automate mode only: overrides the Approver Notification Webhook URL from Teams Integration Settings for this DocType.",
+   "fieldname": "webhook_url",
+   "fieldtype": "Data",
+   "label": "Power Automate Webhook URL (Override)",
+   "length": 500
+  },
+  {
+   "fieldname": "col_break_notification",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "description": "By default a document is notified once per rule row. Enable to send again on every matching save.",
+   "fieldname": "allow_repeat",
+   "fieldtype": "Check",
+   "label": "Allow Repeat Notifications"
+  },
+  {
+   "fieldname": "section_test",
+   "fieldtype": "Section Break",
+   "label": "Testing"
+  },
+  {
+   "fieldname": "send_test",
+   "fieldtype": "Button",
+   "label": "Send Test Notification"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-14 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Team integration",
+ "name": "Teams Notification Rule",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "HR Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

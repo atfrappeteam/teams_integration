@@ -1,5 +1,6 @@
 # Microsoft Power Automate & Teams Setup Guide
 
+
 This guide connects the `teams_integration` Frappe/ERPNext app to Microsoft Teams using **Power Automate**.
 
 ---
@@ -60,7 +61,16 @@ Use this JSON schema for the request body:
 		"leave_approver": { "type": "string" },
 		"leave_approver_email": { "type": "string" },
 		"leave_approver_name": { "type": "string" },
-		"require_rejection_reason": { "type": "integer" }
+		"require_rejection_reason": { "type": "integer" },
+		"print_formats": {
+			"type": "array",
+			"items": { "type": "string" },
+			"description": "Enabled Print Formats of the DocType; always contains \"Standard\""
+		},
+		"print_url": {
+			"type": "string",
+			"description": "Signed login-free print page for this document; null when the DocType has no Print Format of its own"
+		}
 	}
 }
 ```
@@ -74,6 +84,14 @@ Save the flow and paste the generated HTTP POST URL into **Teams Integration Set
 - **Recipient:** `@{triggerBody()?['leave_approver_email']}`
 - **Message:** Paste the contents of `docs/adaptive_cards/leave_approval_card.json`
 - **Update message:** `Your response has been recorded for Leave Application @{triggerBody()?['leave_application']}.`
+
+> **Print button (optional).** Both cards in `docs/adaptive_cards/` open
+> `@{coalesce(triggerBody()?['print_url'], triggerBody()?['leave_application_url'])}`
+> for the *Print* action. `print_url` is a signed, login-free link to
+> `/teams-print` that lists the DocType's enabled Print Formats — no ERPNext
+> sign-in is ever requested. It is `null` until a Print Format exists for
+> *Leave Application*, in which case the `coalesce` falls back to the document
+> link.
 
 ### Step 2.3 — Action: `HTTP` (Call ERPNext Approval/Rejection API)
 
@@ -135,7 +153,9 @@ Create a second flow for notifying the employee when a Leave Application is Appr
 		"leave_approver_name": { "type": "string" },
 		"action_by": { "type": "string" },
 		"action_source": { "type": "string" },
-		"rejection_reason": { "type": "string" }
+		"rejection_reason": { "type": "string" },
+		"print_formats": { "type": "array", "items": { "type": "string" } },
+		"print_url": { "type": "string" }
 	}
 }
 ```

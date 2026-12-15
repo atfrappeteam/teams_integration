@@ -11,6 +11,10 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, getdate, nowdate
 
+from teams_integration.integrations.attendance_regularization_approval import (
+	execute_attendance_regularization_decision,
+	get_employee_leave_approver,
+)
 from teams_integration.integrations.expense_claim_approval import (
 	execute_expense_claim_decision,
 	process_expense_claim_decision,
@@ -24,6 +28,8 @@ from teams_integration.integrations.leave_approval import (
 from teams_integration.integrations.teams_bot import (
 	BOT_ENDPOINT_PATH,
 	_handle_bot_activity,
+	build_attendance_regularization_approval_card,
+	build_attendance_regularization_resolved_card,
 	build_employee_status_card,
 	build_expense_claim_approval_card,
 	build_expense_claim_employee_status_card,
@@ -35,17 +41,27 @@ from teams_integration.integrations.teams_bot import (
 )
 from teams_integration.integrations.teams_notification import (
 	build_approver_payload,
+	build_attendance_regularization_approver_payload,
 	build_employee_status_payload,
 	build_expense_claim_approver_payload,
 	build_expense_claim_employee_status_payload,
+	on_attendance_regularization_update,
 	on_expense_claim_update,
 	on_leave_application_update,
+	send_attendance_regularization_approval_notification,
 	send_employee_status_notification,
 	send_expense_claim_approval_notification,
 	send_expense_claim_employee_status_notification,
 	send_leave_approval_notification,
 )
 from teams_integration.setup import ensure_custom_fields
+
+
+class _FakeDoc(SimpleNamespace):
+	"""Test double that also supports Document-style ``doc.get(field)`` access."""
+
+	def get(self, key, default=None):
+		return getattr(self, key, default)
 
 
 class TestTeamsIntegrationSettings(FrappeTestCase):
@@ -73,7 +89,7 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		self.settings.save(ignore_permissions=True)
 
 	def test_approver_and_employee_payload_and_card_builders(self):
-		fake_doc = SimpleNamespace(
+		fake_doc = _FakeDoc(
 			name="HR-LAP-2026-00001",
 			employee="HR-EMP-00001",
 			employee_name="Rahul Kulkarni",
@@ -645,6 +661,158 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 			if frappe.db.get_value("Employee", employee, "user_id") or frappe.db.get_value("Employee", employee, "company_email"):
 				self.assertTrue(mock_emp_card.called)
 
+	def test_attendance_regularization_project_manager_approval_flow(self):
+		from frappe.model.workflow import get_workflow
+
+		# doc_status of each state comes from the site's active workflow.
+		state_doc_status = {
+			s.state: int(s.doc_status or 0)
+			for s in get_workflow("Attendance Regularization").states
+		}
+
+		self.settings.integration_mode = "Direct Microsoft Teams Bot"
+		self.settings.require_rejection_reason = 1
+		self.settings.save(ignore_permissions=True)
+
+		project_manager = self._ensure_user(
+			"teams_atr_pm@example.com", "Teams Project Manager", ["Projects Manager", "Employee"]
+		)
+		employee_user = self._ensure_user("teams_atr_employee@example.com", "Teams ATR Employee", ["Employee"])
+		other_user = self._ensure_user("teams_atr_other@example.com", "Teams ATR Other", ["Employee"])
+		company = self._ensure_company()
+		# Same source as Leave Application: the Employee's leave_approver field.
+		employee = self._ensure_employee(employee_user, project_manager, company)
+		self.assertEqual(frappe.db.get_value("Employee", employee, "leave_approver"), project_manager)
+		self.assertEqual(get_employee_leave_approver(employee), project_manager)
+
+		# custom_project_manager must NOT be used as the approver source.
+		frappe.db.set_value("Employee", employee, "custom_project_manager", project_manager)
+		frappe.db.set_value("Employee", employee, "leave_approver", "")
+		self.assertEqual(get_employee_leave_approver(employee), "")
+		frappe.db.set_value("Employee", employee, "leave_approver", project_manager)
+		frappe.db.set_value("Employee", employee, "custom_project_manager", "")
+
+		atr = self._ensure_attendance_regularization(employee, add_days(nowdate(), -1))
+		atr.flags.skip_teams_notification = False
+		# The approver resolved from the Employee is copied onto the doc.
+		self.assertEqual(atr.leave_approver, project_manager)
+
+		payload = build_attendance_regularization_approver_payload(atr, self.settings)
+		self.assertEqual(payload["event"], "attendance_regularization_pending")
+		self.assertEqual(payload["attendance_regularization"], atr.name)
+		self.assertEqual(payload["leave_approver"], project_manager)
+		self.assertEqual(payload["in_time"], "09:30")
+		self.assertEqual(payload["out_time"], "18:45")
+		self.assertEqual(payload["reason"], "Forgot to clock out")
+
+		card = build_attendance_regularization_approval_card(payload)
+		self.assertEqual(card["type"], "AdaptiveCard")
+		self.assertEqual(card["actions"][0]["data"]["action"], "Approve")
+		self.assertEqual(card["actions"][0]["data"]["attendance_regularization"], atr.name)
+		self.assertEqual(card["actions"][1]["type"], "Action.ShowCard")
+
+		with patch("frappe.enqueue") as mock_enqueue:
+			on_attendance_regularization_update(atr)
+			atr.reload()
+			on_attendance_regularization_update(atr)
+			self.assertEqual(mock_enqueue.call_count, 1)
+
+		with patch(
+			"teams_integration.integrations.teams_notification.send_bot_adaptive_card",
+			return_value={
+				"activity_id": "atr-act-1",
+				"conversation_id": "atr-conv-1",
+				"service_url": "https://smba.trafficmanager.net/in/",
+			},
+		) as mock_bot_send:
+			send_attendance_regularization_approval_notification(atr.name)
+
+		self.assertTrue(mock_bot_send.called)
+		atr.reload()
+		self.assertEqual(atr.custom_teams_card_activity_id, "atr-act-1")
+		self.assertEqual(atr.custom_teams_notification_status, "Sent")
+		self.assertEqual(atr.custom_teams_notified_approver, project_manager)
+
+		with self.assertRaises(frappe.PermissionError):
+			execute_attendance_regularization_decision(
+				attendance_regularization=atr.name,
+				target_status="Approved",
+				approver_email=other_user,
+				verify_secret=False,
+			)
+
+		activity = {
+			"type": "message",
+			"serviceUrl": "https://smba.trafficmanager.net/in/",
+			"replyToId": "atr-act-1",
+			"from": {
+				"id": "29:bot-atr-pm",
+				"name": "Teams Project Manager",
+				"aadObjectId": "aad-atr-pm",
+				"email": project_manager,
+			},
+			"conversation": {"id": "atr-conv-1", "tenantId": self.settings.bot_tenant_id},
+			"value": {"action": "Approve", "attendance_regularization": atr.name},
+		}
+
+		with (
+			patch("teams_integration.integrations.teams_bot.update_bot_adaptive_card") as mock_update_card,
+			patch("teams_integration.integrations.teams_bot.send_bot_text_reply") as mock_reply,
+			patch("frappe.enqueue"),
+		):
+			result = _handle_bot_activity(activity, self.settings)
+
+		self.assertTrue(result["ok"], result)
+		self.assertEqual(result["workflow_state"], "Manager Approved")
+		self.assertTrue(mock_update_card.called)
+		self.assertTrue(mock_reply.called)
+
+		atr.reload()
+		self.assertEqual(atr.docstatus, state_doc_status["Manager Approved"])
+		self.assertEqual(atr.workflow_state, "Manager Approved")
+		self.assertEqual(atr.custom_teams_action_by, project_manager)
+		self.assertEqual(atr.custom_teams_action_source, "Microsoft Teams")
+
+		resolved_card = build_attendance_regularization_resolved_card(atr, self.settings)
+		self.assertEqual(len(resolved_card["actions"]), 1)
+		self.assertEqual(resolved_card["actions"][0]["type"], "Action.OpenUrl")
+
+		duplicate = execute_attendance_regularization_decision(
+			attendance_regularization=atr.name,
+			target_status="Approved",
+			approver_email=project_manager,
+			verify_secret=False,
+		)
+		self.assertFalse(duplicate["ok"])
+		self.assertTrue(duplicate["already_processed"])
+
+		rejected = self._ensure_attendance_regularization(employee, add_days(nowdate(), -2))
+		rejected.flags.skip_teams_notification = False
+		with self.assertRaises(frappe.ValidationError):
+			execute_attendance_regularization_decision(
+				attendance_regularization=rejected.name,
+				target_status="Rejected",
+				approver_email=project_manager,
+				rejection_reason="",
+				verify_secret=False,
+			)
+
+		with patch("frappe.enqueue"):
+			reject_result = execute_attendance_regularization_decision(
+				attendance_regularization=rejected.name,
+				target_status="Rejected",
+				approver_email=project_manager,
+				rejection_reason="Missed the clock-out punch",
+				verify_secret=False,
+			)
+
+		self.assertTrue(reject_result["ok"])
+		rejected.reload()
+		self.assertEqual(rejected.workflow_state, "Rejected By Manager")
+		self.assertEqual(rejected.docstatus, state_doc_status["Rejected By Manager"])
+		self.assertEqual(rejected.custom_teams_rejection_reason, "Missed the clock-out punch")
+		self.assertEqual(rejected.custom_teams_action_by, project_manager)
+
 	def _ensure_user(self, email: str, first_name: str, roles: list[str]) -> str:
 		if not frappe.db.exists("User", email):
 			user = frappe.get_doc(
@@ -712,6 +880,30 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		)
 		doc.insert(ignore_permissions=True)
 		return doc.name
+
+	def _ensure_attendance_regularization(self, employee: str, date: str):
+		doc = frappe.get_doc(
+			{
+				"doctype": "Attendance Regularization",
+				"employee": employee,
+				"employee_name": frappe.db.get_value("Employee", employee, "employee_name"),
+				"from_date": date,
+				"date": date,
+				"attendance_status": "Present",
+				"in_time": "09:30:00",
+				"out_time": "18:45:00",
+				"reason": "Forgot to clock out",
+			}
+		)
+		doc.flags.skip_teams_notification = True
+		# Seed test data without the biometric app's regularization window checks.
+		doc.flags.ignore_validate = True
+		doc.insert(ignore_permissions=True)
+		# Draft -> Pending Manager Approval, exactly like the employee's "Submit To Manager".
+		doc.workflow_state = "Pending Manager Approval"
+		doc.save(ignore_permissions=True)
+		doc.reload()
+		return doc
 
 	def _ensure_leave_allocation(self, employee: str, leave_type: str, company: str):
 		from_date = add_days(nowdate(), -30)

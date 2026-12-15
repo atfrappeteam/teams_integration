@@ -19,6 +19,7 @@ from frappe.utils import cint, flt, formatdate, get_fullname, now_datetime, stri
 from frappe.utils.password import get_decrypted_password
 
 from teams_integration.integrations.power_automate import get_erpnext_base_url, get_teams_settings
+from teams_integration.integrations.teams_print import add_print_action
 
 BOT_OPENID_CONFIG_URL = "https://login.botframework.com/v1/.well-known/openidconfiguration"
 BOT_ISSUER = "https://api.botframework.com"
@@ -361,6 +362,40 @@ def send_bot_text_reply(service_url: str, conversation_id: str, text: str, setti
 		)
 
 
+def send_bot_card_to_conversation(
+	service_url: str, conversation_id: str, card: dict, settings, summary_text: str = ""
+) -> None:
+	"""Post an Adaptive Card into an existing 1-1 bot conversation (a reply)."""
+	if not (service_url and conversation_id and card):
+		return
+
+	normalized_url = service_url.rstrip("/") + "/"
+	token = get_bot_access_token(settings)
+	activity = {
+		"type": "message",
+		"summary": summary_text or "ERPNext Notification",
+		"attachments": [
+			{
+				"contentType": "application/vnd.microsoft.card.adaptive",
+				"content": card,
+			}
+		],
+	}
+
+	resp = requests.post(
+		f"{normalized_url}v3/conversations/{quote(conversation_id, safe='')}/activities",
+		headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+		json=activity,
+		timeout=cint(settings.request_timeout_seconds) or 15,
+	)
+	if not (200 <= resp.status_code < 300):
+		frappe.throw(
+			_("Teams Bot failed to post the card (HTTP {0}): {1}").format(
+				resp.status_code, (resp.text or "")[:500]
+			)
+		)
+
+
 def _build_kpi_strip(kpi_items: list[tuple[str, str]]) -> dict[str, Any]:
 	kpi_styles = [("accent", "Accent"), ("good", "Good"), ("warning", "Warning")]
 	return {
@@ -412,7 +447,12 @@ def _build_adaptive_card(
 	kpi_items: list[tuple[str, str]] | None = None,
 	extra_body: list[dict[str, Any]] | None = None,
 	version: str = "1.4",
+	print_document: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
+	# Cards that belong to a document get a Print action (enabled print formats).
+	if print_document:
+		actions = add_print_action(actions, print_document[0], print_document[1])
+
 	header_columns: list[dict[str, Any]] = [
 		{
 			"type": "Column",
@@ -527,7 +567,7 @@ def _build_approval_card_actions(
 	]
 
 
-def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
+def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, Any] | None = None) -> dict[str, Any]:
 	"""Build an Adaptive Card v1.4 for Leave Approval with Approve and inline Reject Reason."""
 	leave_name = payload["leave_application"]
 	dept = payload.get("department") or "-"
@@ -536,9 +576,11 @@ def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
 		{"title": "Leave Type:", "value": payload["leave_type"]},
 		{"title": "Reason:", "value": payload["reason"]},
 	]
+	approve_data = {**(decision or {}), "action": "Approve"} if decision else {"action": "Approve", "leave_application": leave_name}
+	reject_data = {**(decision or {}), "action": "Reject"} if decision else {"action": "Reject", "leave_application": leave_name}
 	actions = _build_approval_card_actions(
-		approve_data={"action": "Approve", "leave_application": leave_name},
-		reject_data={"action": "Reject", "leave_application": leave_name},
+		approve_data=approve_data,
+		reject_data=reject_data,
 		reject_placeholder="Enter reason for rejecting this leave request...",
 		open_url=payload["leave_application_url"],
 	)
@@ -555,6 +597,7 @@ def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
 		],
 		facts=facts,
 		actions=actions,
+		print_document=("Leave Application", leave_name),
 	)
 
 
@@ -595,6 +638,7 @@ def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
 				"url": f"{base_url}/app/leave-application/{doc.name}",
 			}
 		],
+		print_document=("Leave Application", doc.name),
 	)
 
 
@@ -630,6 +674,7 @@ def build_employee_status_card(payload: dict[str, Any]) -> dict[str, Any]:
 				"url": payload["leave_application_url"],
 			}
 		],
+		print_document=("Leave Application", payload["leave_application"]),
 	)
 
 
@@ -764,7 +809,7 @@ def _build_expense_items_table(
 	return elements
 
 
-def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
+def build_expense_claim_approval_card(payload: dict[str, Any], *, decision: dict[str, Any] | None = None) -> dict[str, Any]:
 	"""Build an Adaptive Card v1.5 for Expense Claim approval with Expenses Table and Approve/Reject actions."""
 	claim_name = payload["expense_claim"]
 	currency = payload.get("currency") or ""
@@ -782,9 +827,11 @@ def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]
 	if not expense_table:
 		facts.append({"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"})
 
+	approve_data = {**(decision or {}), "action": "Approve"} if decision else {"action": "Approve", "doctype": "Expense Claim", "expense_claim": claim_name}
+	reject_data = {**(decision or {}), "action": "Reject"} if decision else {"action": "Reject", "doctype": "Expense Claim", "expense_claim": claim_name}
 	actions = _build_approval_card_actions(
-		approve_data={"action": "Approve", "doctype": "Expense Claim", "expense_claim": claim_name},
-		reject_data={"action": "Reject", "doctype": "Expense Claim", "expense_claim": claim_name},
+		approve_data=approve_data,
+		reject_data=reject_data,
 		reject_placeholder="Enter reason for rejecting this expense claim...",
 		open_url=payload["expense_claim_url"],
 	)
@@ -803,6 +850,7 @@ def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]
 		extra_body=expense_table,
 		actions=actions,
 		version="1.5" if expense_table else "1.4",
+		print_document=("Expense Claim", claim_name),
 	)
 
 
@@ -868,6 +916,7 @@ def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 			}
 		],
 		version="1.5" if expense_table else "1.4",
+		print_document=("Expense Claim", doc.name),
 	)
 
 
@@ -915,6 +964,99 @@ def build_expense_claim_employee_status_card(payload: dict[str, Any]) -> dict[st
 			}
 		],
 		version="1.5" if expense_table else "1.4",
+		print_document=("Expense Claim", payload["expense_claim"]),
+	)
+
+
+def _format_card_time(value) -> str:
+	"""Render a Time field value (time, timedelta or string) as HH:MM for Adaptive Cards."""
+	if not value:
+		return "-"
+	if hasattr(value, "total_seconds"):  # MariaDB returns TIME as timedelta
+		seconds = int(value.total_seconds()) % 86400
+		return f"{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}"
+	if hasattr(value, "strftime"):
+		return value.strftime("%H:%M")
+	return str(value)[:5] or "-"
+
+
+def build_attendance_regularization_approval_card(payload: dict[str, Any], *, decision: dict[str, Any] | None = None) -> dict[str, Any]:
+	"""Build an Adaptive Card for Attendance Regularization approval by the Employee's Project Manager."""
+	reg_name = payload["attendance_regularization"]
+	attendance_status = payload.get("attendance_status") or "-"
+	reason = payload.get("reason") or "No reason provided"
+	facts = [
+		{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
+		{"title": "In Time:", "value": payload.get("in_time") or "-"},
+		{"title": "Out Time:", "value": payload.get("out_time") or "-"},
+		{"title": "Reason:", "value": reason},
+	]
+	approve_data = {**(decision or {}), "action": "Approve"} if decision else {"action": "Approve", "attendance_regularization": reg_name}
+	reject_data = {**(decision or {}), "action": "Reject"} if decision else {"action": "Reject", "attendance_regularization": reg_name}
+	actions = _build_approval_card_actions(
+		approve_data=approve_data,
+		reject_data=reject_data,
+		reject_placeholder="Enter reason for rejecting this regularization...",
+		open_url=payload["attendance_regularization_url"],
+	)
+	return _build_adaptive_card(
+		title="New Attendance Regularization Request",
+		subtitle=f"{reg_name} • {payload.get('department') or payload.get('attendance_type') or 'Attendance'}",
+		color="Accent",
+		header_style="accent",
+		badge_text=attendance_status,
+		kpi_items=[
+			("From Date", payload.get("from_date_formatted") or "-"),
+			("Date", payload.get("date_formatted") or "-"),
+			("Attendance Status", attendance_status),
+		],
+		facts=facts,
+		actions=actions,
+		print_document=("Attendance Regularization", reg_name),
+	)
+
+
+def build_attendance_regularization_resolved_card(doc, settings) -> dict[str, Any]:
+	"""Build an Adaptive Card replacing Approve/Reject with the recorded Attendance Regularization state."""
+	base_url = get_erpnext_base_url(settings)
+	state = (doc.get("workflow_state") or "").strip() or "-"
+	approved = state in ("Manager Approved", "Approved By HR")
+	pending = state in ("Pending Manager Approval", "Pending For HR Approval")
+	color = "Good" if approved else ("Accent" if pending else "Attention")
+	header_style = "good" if approved else ("accent" if pending else "attention")
+	action_by = doc.get("custom_teams_action_by") or doc.modified_by or ""
+	action_by_name = get_fullname(action_by) if action_by else "-"
+	reason = (doc.get("custom_teams_rejection_reason") or "").strip()
+
+	facts = [
+		{"title": "Employee:", "value": f"{doc.employee_name or doc.employee} ({doc.employee})"},
+		{"title": "In Time:", "value": _format_card_time(doc.in_time)},
+		{"title": "Out Time:", "value": _format_card_time(doc.out_time)},
+		{"title": "Reviewed By:", "value": action_by_name},
+	]
+	if reason:
+		facts.append({"title": "Rejection Reason:", "value": reason})
+
+	return _build_adaptive_card(
+		title=f"Attendance Regularization {state}",
+		subtitle=f"Attendance Regularization: {doc.name}",
+		color=color,
+		header_style=header_style,
+		badge_text=state,
+		kpi_items=[
+			("From Date", formatdate(doc.from_date, "dd-MMM-yyyy") if doc.from_date else "-"),
+			("Date", formatdate(doc.date, "dd-MMM-yyyy") if doc.date else "-"),
+			("Attendance Status", doc.attendance_status or "-"),
+		],
+		facts=facts,
+		actions=[
+			{
+				"type": "Action.OpenUrl",
+				"title": "Open in ERPNext",
+				"url": f"{base_url}/app/attendance-regularization/{doc.name}",
+			}
+		],
+		print_document=("Attendance Regularization", doc.name),
 	)
 
 
@@ -1065,6 +1207,36 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 
 	value = activity.get("value")
 	if isinstance(value, dict) and value.get("action"):
+		if value.get("event") == "teams_print_format":
+			from teams_integration.integrations.teams_print import handle_print_card_action
+
+			return handle_print_card_action(
+				value=value,
+				responder_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+			)
+		if value.get("event") == "teams_rule_decision":
+			from teams_integration.integrations.dynamic_notification import handle_rule_card_action
+
+			return handle_rule_card_action(
+				value=value,
+				responder_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+			)
+		if value.get("attendance_regularization") or value.get("doctype") == "Attendance Regularization":
+			return _handle_card_action(
+				activity=activity,
+				value=value,
+				responder_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+				doctype="Attendance Regularization",
+			)
 		if value.get("expense_claim") or value.get("doctype") == "Expense Claim":
 			return _handle_card_action(
 				activity=activity,
@@ -1147,10 +1319,18 @@ def _handle_card_action(
 	settings,
 	doctype: str = "Leave Application",
 ) -> dict[str, Any]:
+	from teams_integration.integrations.attendance_regularization_approval import (
+		execute_attendance_regularization_decision,
+	)
 	from teams_integration.integrations.expense_claim_approval import execute_expense_claim_decision
 	from teams_integration.integrations.leave_approval import ACTION_TO_STATUS, execute_leave_decision
 
-	if doctype == "Expense Claim":
+	if doctype == "Attendance Regularization":
+		docname = (value.get("attendance_regularization") or "").strip()
+		executor = execute_attendance_regularization_decision
+		executor_kwarg = "attendance_regularization"
+		resolved_card_builder = build_attendance_regularization_resolved_card
+	elif doctype == "Expense Claim":
 		docname = (value.get("expense_claim") or "").strip()
 		executor = execute_expense_claim_decision
 		executor_kwarg = "expense_claim"
@@ -1176,13 +1356,18 @@ def _handle_card_action(
 			verify_secret=False,
 		)
 	except Exception as exc:
+		reason = str(exc).strip() or _("Unexpected {0}").format(exc.__class__.__name__)
+		frappe.log_error(
+			title=f"Teams {action} failed for {doctype} {docname}",
+			message=frappe.get_traceback(),
+		)
 		send_bot_text_reply(
 			service_url,
 			conversation_id,
-			f"Could not {action.lower()} {docname}: {exc}",
+			f"Could not {action.lower()} {docname}: {reason}",
 			settings,
 		)
-		return {"ok": False, "error": str(exc)}
+		return {"ok": False, "error": reason}
 
 	doc = frappe.get_doc(doctype, docname)
 	reply_to_id = (activity.get("replyToId") or doc.get("custom_teams_card_activity_id") or "").strip()

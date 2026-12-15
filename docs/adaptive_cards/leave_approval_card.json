@@ -95,6 +95,11 @@
 		},
 		{
 			"type": "Action.OpenUrl",
+			"title": "Print",
+			"url": "@{coalesce(triggerBody()?['print_url'], triggerBody()?['leave_application_url'])}"
+		},
+		{
+			"type": "Action.OpenUrl",
 			"title": "Open in ERPNext",
 			"url": "@{triggerBody()?['leave_application_url']}"
 		}
