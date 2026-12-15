@@ -58,6 +58,11 @@
 	"actions": [
 		{
 			"type": "Action.OpenUrl",
+			"title": "Print",
+			"url": "@{coalesce(triggerBody()?['print_url'], triggerBody()?['leave_application_url'])}"
+		},
+		{
+			"type": "Action.OpenUrl",
 			"title": "View in ERPNext",
 			"url": "@{triggerBody()?['leave_application_url']}"
 		}

@@ -210,6 +210,35 @@ Enable **Show Approve / Reject Buttons** to add decision buttons to every card p
 
 ---
 
+### 4.6 Print (login-free PDF)
+
+Every card that belongs to a document also carries a **Print** action. It opens a
+sub-card with the DocType's enabled Print Formats; picking one shows:
+
+| Button | Opens |
+|---|---|
+| **Show Print Format** | `/teams-print?doctype=…&name=…&format=…&token=…` — renders the format in the browser. |
+| **Download PDF** | `/api/method/teams_integration.integrations.printing.download_print_pdf?…` — streams the PDF. |
+| **Print Another Format** | the format picker again. |
+| **Open in ERPNext** | the document. |
+
+**No ERPNext login is ever asked for.** Both links carry a token sealed with the
+site `encryption_key` that names exactly one document and expires after
+`teams_print_token_ttl_days` (site config, default 30) days. A signed-in user who
+already holds *print* permission may open the same page without a token.
+
+The **Print** action is only added when the DocType has at least one enabled
+Print Format record (`disabled = 0`, `JS` formats excluded). `Standard` is always
+listed as a fallback, but on its own it does not earn a button — create a Print
+Format for *Leave Application* / *Expense Claim* / *Attendance Regularization*
+to turn Print on for the built-in cards.
+
+Power Automate payloads carry the same thing as `print_formats` (the list) and
+`print_url` (the signed page, `null` when there is nothing to print), so a flow
+can render its own button — see §8.
+
+---
+
 ## 5. How a notification flows through the system
 
 ```
@@ -337,7 +366,7 @@ Card Title `Loan approval required`, Custom Message `Please review before payrol
 | | Direct Microsoft Teams Bot | Power Automate Webhook |
 |---|---|---|
 | **Recipient** | Each resolved user gets a personal 1-1 card. | One HTTP POST per row execution; the flow fans out to recipients. |
-| **Card** | Native Adaptive Card: **picked fields (FactSet)**, **child tables (Adaptive Card Table)**, **Approve / Reject buttons** (when enabled), *Open in ERPNext*. After a decision the card is updated in-place to show the final status. | JSON payload (`event`, `rule`, `doctype`, `document`, `document_url`, `title`, `trigger_value`, `facts`, `tables`, `recipients`, `decision` with `action_url`). The webhook flow builds its own card; a separate `teams_rule_decision` event is POSTed back when a button is clicked. |
+| **Card** | Native Adaptive Card: **picked fields (FactSet)**, **child tables (Adaptive Card Table)**, **Approve / Reject buttons** (when enabled), *Open in ERPNext*. After a decision the card is updated in-place to show the final status. | JSON payload (`event`, `rule`, `doctype`, `document`, `document_url`, `title`, `trigger_value`, `facts`, `tables`, `recipients`, `decision` with `action_url`, plus `print_formats` and the signed `print_url` — see §4.6). The webhook flow builds its own card; a separate `teams_rule_decision` event is POSTed back when a button is clicked. |
 | **Per-DocType webhook** | n/a | Use **Power Automate Webhook URL (Override)**; otherwise the global *Approver Notification Webhook URL*. |
 | **Requirements** | Bot credentials + a Teams mapping/Graph for each recipient. | A Power Automate HTTP trigger flow. |
 
@@ -372,6 +401,9 @@ cards apart from real ones (`event = "teams_notification_rule"`). Decision click
 | `teams_integration/hooks.py` | Registers the wildcard `doc_events` hook. |
 | `teams_integration/integrations/teams_bot.py` | Bot delivery + card renderer (reused). |
 | `teams_integration/integrations/power_automate.py` | Webhook delivery + settings (reused). |
+| `teams_integration/integrations/printing.py` | Print formats, signed tokens, login-free URLs, `download_print_pdf` API (§4.6). |
+| `teams_integration/integrations/teams_print.py` | Card-side Print action, format picker and result card (§4.6). |
+| `teams_integration/www/teams-print/` | The public `/teams-print` page (§4.6). |
 
 ### Whitelisted API
 
@@ -425,6 +457,8 @@ Both layers read the same **Teams Integration Settings**, so a single switch
 | Rule seems ignored after a change | Rules are cached per DocType; the cache invalidates on save. If you edited rows directly in the DB, run `bench --site <site> execute teams_integration.integrations.dynamic_notification.invalidate_rules_cache`. |
 | Where do I see errors? | **Teams Notification Log → Error** column, and **Error Log** (`Teams Notification Rule …`). |
 | How do I re-send to someone? | Delete their log row and re-save the document, or enable **Allow Repeat Notifications**. |
+| No **Print** button on a card | The DocType has no enabled Print Format record. Create one (Print Format → DocType = …, **Disabled** unticked). `Standard` alone does not switch the button on. |
+| Print link says *"no longer valid"* | The token expired (default 30 days, `teams_print_token_ttl_days`) or the card linked another document. Send the card again. |
 
 ---
 
@@ -444,3 +478,15 @@ workflow state / status / doc-status filters, recipient resolution (Document Fie
 Employee Approver), card-field validation (field existence, table columns), and an
 end-to-end flow with stubbed delivery (table save → wildcard hook → job → card
 with picked fields/tables/buttons → log → de-duplication).
+
+Print (§4.6) is covered by two more modules — 16 + 27 tests:
+
+```bash
+bench --site <site> run-tests --module teams_integration.integrations.test_teams_print --skip-before-tests
+bench --site <site> run-tests --module teams_integration.integrations.test_printing --skip-before-tests
+```
+
+They cover the enabled-format list and its gating, the signed token (round trip,
+scoping, forgery, expiry), URL building, guest vs. signed-in authorization, the
+`/teams-print` page (list, preview, error paths) and the `download_print_pdf`
+endpoint.

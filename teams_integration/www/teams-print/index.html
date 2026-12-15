@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}" dir="ltr">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>{{ _("Print") }}</title>
+	<meta name="robots" content="noindex, nofollow">
+	{{ include_style('print.bundle.css') }}
+	{% if style %}
+	<style>
+	{{ style }}
+	</style>
+	{% endif %}
+	<style>
+	body {
+		margin: 0;
+		background: #f5f5f5;
+		font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif;
+	}
+	.print-toolbar {
+		position: sticky;
+		top: 0;
+		z-index: 5;
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+		padding: 0.75rem 1.25rem;
+		background: #fff;
+		border-bottom: 1px solid #e5e5e5;
+		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+	}
+	.print-toolbar .doc-title {
+		font-weight: 600;
+		margin-right: auto;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.print-toolbar a,
+	.print-toolbar button {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		padding: 0.4rem 0.85rem;
+		border: 1px solid #d1d5db;
+		border-radius: 6px;
+		background: #fff;
+		color: #1f2937;
+		font-size: 0.875rem;
+		text-decoration: none;
+		cursor: pointer;
+	}
+	.print-toolbar .primary {
+		background: #2563eb;
+		border-color: #2563eb;
+		color: #fff;
+	}
+	.print-page {
+		max-width: 900px;
+		margin: 1.5rem auto;
+		padding: 0 1rem;
+	}
+	.format-list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: 0.75rem;
+	}
+	.format-list li {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 1rem 1.25rem;
+		background: #fff;
+		border: 1px solid #e5e5e5;
+		border-radius: 8px;
+	}
+	.format-list .format-name {
+		font-weight: 600;
+		margin-right: auto;
+	}
+	.format-list a {
+		padding: 0.4rem 0.85rem;
+		border: 1px solid #d1d5db;
+		border-radius: 6px;
+		color: #1f2937;
+		font-size: 0.875rem;
+		text-decoration: none;
+	}
+	.format-list a.primary {
+		background: #2563eb;
+		border-color: #2563eb;
+		color: #fff;
+	}
+	.print-error {
+		padding: 1rem 1.25rem;
+		background: #fef2f2;
+		border: 1px solid #fecaca;
+		border-radius: 8px;
+		color: #991b1b;
+	}
+	@media print {
+		.print-toolbar {
+			display: none;
+		}
+		.print-page {
+			max-width: none;
+			margin: 0;
+			padding: 0;
+		}
+		body {
+			background: #fff;
+		}
+	}
+	</style>
+</head>
+<body>
+	{% if format %}
+	<div class="print-toolbar print-hide">
+		<span class="doc-title">{{ title }}: {{ doctype }} {{ name }}</span>
+		<a href="{{ view_url }}">{{ _("Back") }}</a>
+		<a href="{{ download_url }}" class="primary">{{ _("Download PDF") }}</a>
+		<button type="button" onclick="window.print();">{{ _("Print") }}</button>
+	</div>
+	<div class="print-page">
+		<div class="print-format-gutter">
+			<div class="print-format">
+				{{ html }}
+			</div>
+		</div>
+	</div>
+	{% elif error %}
+	<div class="print-toolbar print-hide">
+		<span class="doc-title">{{ _("Print") }}</span>
+	</div>
+	<div class="print-page">
+		<p class="print-error">{{ error }}</p>
+	</div>
+	{% else %}
+	<div class="print-toolbar print-hide">
+		<span class="doc-title">{{ doctype }} {{ name }}</span>
+	</div>
+	<div class="print-page">
+		{% if print_formats %}
+		<ul class="format-list">
+			{% for link in links %}
+			<li>
+				<span class="format-name">{{ link.format }}</span>
+				<a href="{{ link.download }}">{{ _("Download PDF") }}</a>
+				<a href="{{ link.view }}" class="primary">{{ _("Show Print Format") }}</a>
+			</li>
+			{% endfor %}
+		</ul>
+		{% else %}
+		<p class="print-error">{{ _("No print format is enabled for {0}.").format(doctype) }}</p>
+		{% endif %}
+	</div>
+	{% endif %}
+</body>
+</html>

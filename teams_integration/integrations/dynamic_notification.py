@@ -47,6 +47,8 @@ from teams_integration.integrations.teams_bot import (
 from teams_integration.integrations.teams_notification import (
 	_is_approver_delivery_configured,
 )
+from teams_integration.integrations.printing import get_print_url
+from teams_integration.integrations.teams_print import get_enabled_print_formats
 
 RULES_DOCTYPE = "Teams Notification Rule"
 RULE_ENTRY_DOCTYPE = "Teams Notification Rule Entry"
@@ -720,6 +722,8 @@ def build_rule_payload(config, entry, doc, settings, recipients: list[dict]) -> 
 		"facts": facts,
 		"tables": tables,
 		"recipients": [r["email"] for r in recipients],
+		"print_formats": get_enabled_print_formats(doc.doctype),
+		"print_url": get_print_url(doc.doctype, doc.name, settings) or None,
 		"sent_on": str(now_datetime()),
 	}
 	if cint(config.get("show_approve_reject")):
@@ -792,6 +796,15 @@ def build_rule_card(payload: dict) -> dict:
 			}
 		]
 
+	# Real notifications (not test sends) offer a Print action for the document.
+	print_document = None
+	if (
+		payload.get("event") == "teams_notification_rule"
+		and payload.get("doctype")
+		and payload.get("document")
+	):
+		print_document = (payload["doctype"], payload["document"])
+
 	return _build_adaptive_card(
 		title=payload["title"],
 		subtitle=" • ".join(subtitle_parts),
@@ -801,6 +814,7 @@ def build_rule_card(payload: dict) -> dict:
 		facts=payload.get("facts") or [],
 		actions=actions,
 		extra_body=body_extra,
+		print_document=print_document,
 	)
 
 
@@ -1148,6 +1162,8 @@ def build_resolved_payload(config, doc, result: dict, settings) -> dict:
 		"facts": facts,
 		"tables": tables,
 		"recipients": [],
+		"print_formats": get_enabled_print_formats(doc.doctype),
+		"print_url": get_print_url(doc.doctype, doc.name, settings) or None,
 		"sent_on": str(now_datetime()),
 		"decided": {
 			"status": result.get("status") or "",

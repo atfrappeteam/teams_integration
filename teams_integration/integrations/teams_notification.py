@@ -26,6 +26,8 @@ from teams_integration.integrations.teams_bot import (
 	send_bot_adaptive_card,
 	update_bot_adaptive_card,
 )
+from teams_integration.integrations.printing import get_print_url
+from teams_integration.integrations.teams_print import get_enabled_print_formats
 
 
 def resolve_user_email(user_id: str | None) -> str:
@@ -533,6 +535,8 @@ def build_approver_payload(doc, settings) -> dict:
 		"leave_approver_email": approver_email,
 		"leave_approver_name": doc.leave_approver_name or get_fullname(doc.leave_approver),
 		"require_rejection_reason": cint(settings.require_rejection_reason),
+		"print_formats": get_enabled_print_formats("Leave Application"),
+		"print_url": get_print_url("Leave Application", doc.name, settings) or None,
 	}
 
 
@@ -562,6 +566,8 @@ def build_employee_status_payload(doc, settings, employee_email: str | None = No
 		"action_by": doc.get("custom_teams_action_by") or doc.modified_by or "",
 		"action_source": doc.get("custom_teams_action_source") or "ERPNext",
 		"rejection_reason": (doc.get("custom_teams_rejection_reason") or "").strip(),
+		"print_formats": get_enabled_print_formats("Leave Application"),
+		"print_url": get_print_url("Leave Application", doc.name, settings) or None,
 	}
 
 
@@ -612,6 +618,8 @@ def build_expense_claim_approver_payload(doc, settings) -> dict:
 		"expense_approver_email": approver_email,
 		"expense_approver_name": get_fullname(doc.expense_approver),
 		"require_rejection_reason": cint(settings.require_rejection_reason),
+		"print_formats": get_enabled_print_formats("Expense Claim"),
+		"print_url": get_print_url("Expense Claim", doc.name, settings) or None,
 	}
 
 
@@ -648,6 +656,8 @@ def build_expense_claim_employee_status_payload(doc, settings, employee_email: s
 		"action_by": doc.get("custom_teams_action_by") or doc.modified_by or "",
 		"action_source": doc.get("custom_teams_action_source") or "ERPNext",
 		"rejection_reason": (doc.get("custom_teams_rejection_reason") or "").strip(),
+		"print_formats": get_enabled_print_formats("Expense Claim"),
+		"print_url": get_print_url("Expense Claim", doc.name, settings) or None,
 	}
 
 
@@ -695,6 +705,8 @@ def build_attendance_regularization_approver_payload(doc, settings, approver: st
 		"leave_approver_email": approver_email,
 		"leave_approver_name": get_fullname(approver_user) if approver_user else "",
 		"require_rejection_reason": cint(settings.require_rejection_reason),
+		"print_formats": get_enabled_print_formats("Attendance Regularization"),
+		"print_url": get_print_url("Attendance Regularization", doc.name, settings) or None,
 	}
 
 

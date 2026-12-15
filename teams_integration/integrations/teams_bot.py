@@ -19,6 +19,7 @@ from frappe.utils import cint, flt, formatdate, get_fullname, now_datetime, stri
 from frappe.utils.password import get_decrypted_password
 
 from teams_integration.integrations.power_automate import get_erpnext_base_url, get_teams_settings
+from teams_integration.integrations.teams_print import add_print_action
 
 BOT_OPENID_CONFIG_URL = "https://login.botframework.com/v1/.well-known/openidconfiguration"
 BOT_ISSUER = "https://api.botframework.com"
@@ -361,6 +362,40 @@ def send_bot_text_reply(service_url: str, conversation_id: str, text: str, setti
 		)
 
 
+def send_bot_card_to_conversation(
+	service_url: str, conversation_id: str, card: dict, settings, summary_text: str = ""
+) -> None:
+	"""Post an Adaptive Card into an existing 1-1 bot conversation (a reply)."""
+	if not (service_url and conversation_id and card):
+		return
+
+	normalized_url = service_url.rstrip("/") + "/"
+	token = get_bot_access_token(settings)
+	activity = {
+		"type": "message",
+		"summary": summary_text or "ERPNext Notification",
+		"attachments": [
+			{
+				"contentType": "application/vnd.microsoft.card.adaptive",
+				"content": card,
+			}
+		],
+	}
+
+	resp = requests.post(
+		f"{normalized_url}v3/conversations/{quote(conversation_id, safe='')}/activities",
+		headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+		json=activity,
+		timeout=cint(settings.request_timeout_seconds) or 15,
+	)
+	if not (200 <= resp.status_code < 300):
+		frappe.throw(
+			_("Teams Bot failed to post the card (HTTP {0}): {1}").format(
+				resp.status_code, (resp.text or "")[:500]
+			)
+		)
+
+
 def _build_kpi_strip(kpi_items: list[tuple[str, str]]) -> dict[str, Any]:
 	kpi_styles = [("accent", "Accent"), ("good", "Good"), ("warning", "Warning")]
 	return {
@@ -412,7 +447,12 @@ def _build_adaptive_card(
 	kpi_items: list[tuple[str, str]] | None = None,
 	extra_body: list[dict[str, Any]] | None = None,
 	version: str = "1.4",
+	print_document: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
+	# Cards that belong to a document get a Print action (enabled print formats).
+	if print_document:
+		actions = add_print_action(actions, print_document[0], print_document[1])
+
 	header_columns: list[dict[str, Any]] = [
 		{
 			"type": "Column",
@@ -555,6 +595,7 @@ def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
 		],
 		facts=facts,
 		actions=actions,
+		print_document=("Leave Application", leave_name),
 	)
 
 
@@ -595,6 +636,7 @@ def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
 				"url": f"{base_url}/app/leave-application/{doc.name}",
 			}
 		],
+		print_document=("Leave Application", doc.name),
 	)
 
 
@@ -630,6 +672,7 @@ def build_employee_status_card(payload: dict[str, Any]) -> dict[str, Any]:
 				"url": payload["leave_application_url"],
 			}
 		],
+		print_document=("Leave Application", payload["leave_application"]),
 	)
 
 
@@ -803,6 +846,7 @@ def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]
 		extra_body=expense_table,
 		actions=actions,
 		version="1.5" if expense_table else "1.4",
+		print_document=("Expense Claim", claim_name),
 	)
 
 
@@ -868,6 +912,7 @@ def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 			}
 		],
 		version="1.5" if expense_table else "1.4",
+		print_document=("Expense Claim", doc.name),
 	)
 
 
@@ -915,6 +960,7 @@ def build_expense_claim_employee_status_card(payload: dict[str, Any]) -> dict[st
 			}
 		],
 		version="1.5" if expense_table else "1.4",
+		print_document=("Expense Claim", payload["expense_claim"]),
 	)
 
 
@@ -960,6 +1006,7 @@ def build_attendance_regularization_approval_card(payload: dict[str, Any]) -> di
 		],
 		facts=facts,
 		actions=actions,
+		print_document=("Attendance Regularization", reg_name),
 	)
 
 
@@ -1003,6 +1050,7 @@ def build_attendance_regularization_resolved_card(doc, settings) -> dict[str, An
 				"url": f"{base_url}/app/attendance-regularization/{doc.name}",
 			}
 		],
+		print_document=("Attendance Regularization", doc.name),
 	)
 
 
@@ -1153,6 +1201,16 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 
 	value = activity.get("value")
 	if isinstance(value, dict) and value.get("action"):
+		if value.get("event") == "teams_print_format":
+			from teams_integration.integrations.teams_print import handle_print_card_action
+
+			return handle_print_card_action(
+				value=value,
+				responder_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+			)
 		if value.get("event") == "teams_rule_decision":
 			from teams_integration.integrations.dynamic_notification import handle_rule_card_action
 
