@@ -23,7 +23,13 @@ def on_interview_after_insert(doc, method=None):
 	if not cint(settings.enabled):
 		return
 
-	if not cint(doc.get("generate_interview_link")):
+	generate_link = doc.get("generate_interview_link")
+	if generate_link is None and doc.get("interview_type"):
+		generate_link = frappe.db.get_value(
+			"Interview Type", doc.interview_type, "generate_interview_link"
+		)
+
+	if not cint(generate_link):
 		return
 
 	if not (doc.get("scheduled_on") and doc.get("from_time") and doc.get("to_time")):
