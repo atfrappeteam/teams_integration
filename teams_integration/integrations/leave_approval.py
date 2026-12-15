@@ -133,6 +133,12 @@ def execute_leave_decision(
 	finally:
 		frappe.set_user(original_user)
 
+	try:
+		from teams_integration.integrations.teams_notification import notify_creator_of_decision
+		notify_creator_of_decision(doc, action=target_status, action_by=approver_user, status=doc.status or target_status)
+	except Exception:
+		frappe.log_error(title=f"Teams Creator Decision Notification Failed ({doc.doctype} {doc.name})", message=frappe.get_traceback())
+
 	return {
 		"ok": True,
 		"already_processed": False,

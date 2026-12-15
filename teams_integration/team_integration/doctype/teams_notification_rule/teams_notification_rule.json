@@ -20,6 +20,7 @@
   "reject_status_value",
   "col_break_approval",
   "submit_on_approve",
+  "use_builtin_template",
   "section_notification",
   "card_title",
   "custom_message",
@@ -127,6 +128,14 @@
    "fieldname": "submit_on_approve",
    "fieldtype": "Check",
    "label": "Submit on Approve"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:['Leave Application','Expense Claim','Attendance Regularization'].includes(doc.target_doctype)",
+   "description": "For Leave Application, Expense Claim and Attendance Regularization, use the built-in modern approval card (KPIs, badge, specialized tables) instead of the generic rule card. Approve/Reject still follows this rule's workflow.",
+   "fieldname": "use_builtin_template",
+   "fieldtype": "Check",
+   "label": "Use Built-in Card Template"
   },
   {
    "fieldname": "section_notification",

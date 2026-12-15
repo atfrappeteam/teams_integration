@@ -730,6 +730,94 @@ def build_attendance_regularization_approver_payload(doc, settings, approver: st
 	}
 
 
+def notify_creator_of_decision(doc, *, action: str, action_by: str, status: str = "", settings=None) -> None:
+	"""Notify the document creator on Teams when a card is Approved/Rejected."""
+	try:
+		settings = settings or get_teams_settings()
+		if not settings:
+			return
+		# Only bot mode can DM a specific user by email reliably here.
+		if (settings.integration_mode or "Direct Microsoft Teams Bot") != "Direct Microsoft Teams Bot":
+			return
+		if not _is_approver_delivery_configured(settings):
+			return
+
+		owner = (getattr(doc, "owner", None) or "").strip()
+		if not owner or owner in ("Administrator", "Guest"):
+			return
+
+		creator_email = resolve_user_email(owner)
+		actor_email = resolve_user_email(action_by)
+		if not creator_email:
+			return
+		# Don't notify the person who just took the action.
+		if actor_email and creator_email.lower() == actor_email.lower():
+			return
+
+		doctype = doc.doctype
+		name = doc.name
+		status_label = status or action
+		base_url = get_erpnext_base_url(settings)
+		slug = frappe.scrub(doctype).replace("_", "-")
+		doc_url = f"{base_url}/app/{slug}/{frappe.utils.quote(name)}"
+		actor_name = get_fullname(action_by) if action_by else action_by
+
+		card = {
+			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+			"type": "AdaptiveCard",
+			"version": "1.4",
+			"msteams": {"width": "Full"},
+			"body": [
+				{
+					"type": "Container",
+					"style": "good" if action.lower() == "approved" else "attention",
+					"bleed": True,
+					"items": [
+						{
+							"type": "TextBlock",
+							"text": f"{doctype} {status_label}",
+							"weight": "Bolder",
+							"size": "Medium",
+							"wrap": True,
+						},
+						{
+							"type": "TextBlock",
+							"text": f"{name} • {status_label} by {actor_name}",
+							"isSubtle": True,
+							"spacing": "None",
+							"wrap": True,
+						},
+					],
+				},
+				{
+					"type": "FactSet",
+					"separator": True,
+					"spacing": "Medium",
+					"facts": [
+						{"title": "Document:", "value": f"{doctype} / {name}"},
+						{"title": "Status:", "value": str(status_label)},
+						{"title": "Action By:", "value": actor_name or "-"},
+					],
+				},
+			],
+			"actions": [
+				{"type": "Action.OpenUrl", "title": "Open in ERPNext", "url": doc_url}
+			],
+		}
+
+		send_bot_adaptive_card(
+			creator_email,
+			card,
+			settings,
+			summary_text=f"{doctype} {name}: {status_label}",
+		)
+	except Exception:
+		frappe.log_error(
+			title=f"Teams Creator Decision Notification Failed ({getattr(doc, 'doctype', '')} {getattr(doc, 'name', '')})",
+			message=frappe.get_traceback(),
+		)
+
+
 def _set_doc_fields(doctype: str, name: str, values: dict):
 	"""Update tracking custom fields safely if they exist on the target DocType."""
 	meta = frappe.get_meta(doctype)

@@ -567,7 +567,7 @@ def _build_approval_card_actions(
 	]
 
 
-def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
+def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, Any] | None = None) -> dict[str, Any]:
 	"""Build an Adaptive Card v1.4 for Leave Approval with Approve and inline Reject Reason."""
 	leave_name = payload["leave_application"]
 	dept = payload.get("department") or "-"
@@ -576,9 +576,11 @@ def build_leave_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
 		{"title": "Leave Type:", "value": payload["leave_type"]},
 		{"title": "Reason:", "value": payload["reason"]},
 	]
+	approve_data = {**(decision or {}), "action": "Approve"} if decision else {"action": "Approve", "leave_application": leave_name}
+	reject_data = {**(decision or {}), "action": "Reject"} if decision else {"action": "Reject", "leave_application": leave_name}
 	actions = _build_approval_card_actions(
-		approve_data={"action": "Approve", "leave_application": leave_name},
-		reject_data={"action": "Reject", "leave_application": leave_name},
+		approve_data=approve_data,
+		reject_data=reject_data,
 		reject_placeholder="Enter reason for rejecting this leave request...",
 		open_url=payload["leave_application_url"],
 	)
@@ -807,7 +809,7 @@ def _build_expense_items_table(
 	return elements
 
 
-def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
+def build_expense_claim_approval_card(payload: dict[str, Any], *, decision: dict[str, Any] | None = None) -> dict[str, Any]:
 	"""Build an Adaptive Card v1.5 for Expense Claim approval with Expenses Table and Approve/Reject actions."""
 	claim_name = payload["expense_claim"]
 	currency = payload.get("currency") or ""
@@ -825,9 +827,11 @@ def build_expense_claim_approval_card(payload: dict[str, Any]) -> dict[str, Any]
 	if not expense_table:
 		facts.append({"title": "Expenses:", "value": payload.get("expense_items_summary") or "-"})
 
+	approve_data = {**(decision or {}), "action": "Approve"} if decision else {"action": "Approve", "doctype": "Expense Claim", "expense_claim": claim_name}
+	reject_data = {**(decision or {}), "action": "Reject"} if decision else {"action": "Reject", "doctype": "Expense Claim", "expense_claim": claim_name}
 	actions = _build_approval_card_actions(
-		approve_data={"action": "Approve", "doctype": "Expense Claim", "expense_claim": claim_name},
-		reject_data={"action": "Reject", "doctype": "Expense Claim", "expense_claim": claim_name},
+		approve_data=approve_data,
+		reject_data=reject_data,
 		reject_placeholder="Enter reason for rejecting this expense claim...",
 		open_url=payload["expense_claim_url"],
 	)
@@ -976,7 +980,7 @@ def _format_card_time(value) -> str:
 	return str(value)[:5] or "-"
 
 
-def build_attendance_regularization_approval_card(payload: dict[str, Any]) -> dict[str, Any]:
+def build_attendance_regularization_approval_card(payload: dict[str, Any], *, decision: dict[str, Any] | None = None) -> dict[str, Any]:
 	"""Build an Adaptive Card for Attendance Regularization approval by the Employee's Project Manager."""
 	reg_name = payload["attendance_regularization"]
 	attendance_status = payload.get("attendance_status") or "-"
@@ -987,9 +991,11 @@ def build_attendance_regularization_approval_card(payload: dict[str, Any]) -> di
 		{"title": "Out Time:", "value": payload.get("out_time") or "-"},
 		{"title": "Reason:", "value": reason},
 	]
+	approve_data = {**(decision or {}), "action": "Approve"} if decision else {"action": "Approve", "attendance_regularization": reg_name}
+	reject_data = {**(decision or {}), "action": "Reject"} if decision else {"action": "Reject", "attendance_regularization": reg_name}
 	actions = _build_approval_card_actions(
-		approve_data={"action": "Approve", "attendance_regularization": reg_name},
-		reject_data={"action": "Reject", "attendance_regularization": reg_name},
+		approve_data=approve_data,
+		reject_data=reject_data,
 		reject_placeholder="Enter reason for rejecting this regularization...",
 		open_url=payload["attendance_regularization_url"],
 	)

@@ -47,12 +47,22 @@ from teams_integration.integrations.teams_bot import (
 	_build_adaptive_card,
 	_build_approval_card_actions,
 	_table_cell,
+	build_attendance_regularization_approval_card,
+	build_attendance_regularization_resolved_card,
+	build_expense_claim_approval_card,
+	build_expense_claim_resolved_card,
+	build_leave_approval_card,
+	build_leave_resolved_card,
 	send_bot_adaptive_card,
 	send_bot_text_reply,
 	update_bot_adaptive_card,
 )
 from teams_integration.integrations.teams_notification import (
 	_is_approver_delivery_configured,
+	build_attendance_regularization_approver_payload,
+	build_approver_payload,
+	build_expense_claim_approver_payload,
+	notify_creator_of_decision,
 )
 from teams_integration.integrations.printing import get_print_url
 from teams_integration.integrations.teams_print import get_enabled_print_formats
@@ -457,7 +467,7 @@ def send_rule_notification(rule: str, doctype: str, docname: str) -> None:
 		summary_text = f"{config.name}: {doc.doctype} {doc.name} ({trigger_value})"
 
 		if (settings.integration_mode or BOT_MODE) == BOT_MODE:
-			card = build_rule_card(payload)
+			card = _build_builtin_rule_card(config, doc, settings) if _use_builtin_card(config) else build_rule_card(payload)
 			for recipient in pending:
 				_send_and_log(
 					config=config,
@@ -741,6 +751,46 @@ def build_rule_payload(config, entry, doc, settings, recipients: list[dict]) -> 
 	if cint(config.get("show_approve_reject")):
 		payload["decision"] = _decision_payload(config, doc, settings)
 	return payload
+
+
+BUILTIN_CARD_DOCTYPES = {"Leave Application", "Expense Claim", "Attendance Regularization"}
+
+
+def _use_builtin_card(config) -> bool:
+	dt = (config.get("target_doctype") or config.get("name") or "").strip()
+	# Rule name is the doctype (autoname field:target_doctype)
+	return dt in BUILTIN_CARD_DOCTYPES
+
+
+def _build_builtin_rule_card(config, doc, settings, *, decided=None) -> dict:
+	"""Use the same modern card design as the built-in approval flows."""
+	doctype = doc.doctype
+	decision = None if decided else _decision_payload(config, doc, settings)
+
+	if doctype == "Leave Application":
+		payload = build_approver_payload(doc, settings)
+		card = build_leave_approval_card(payload, decision=decision)
+		if decided:
+			card = build_leave_resolved_card(doc, settings)
+		return card
+
+	if doctype == "Expense Claim":
+		payload = build_expense_claim_approver_payload(doc, settings)
+		card = build_expense_claim_approval_card(payload, decision=decision)
+		if decided:
+			card = build_expense_claim_resolved_card(doc, settings)
+		return card
+
+	if doctype == "Attendance Regularization":
+		# pick the approver from the document
+		approver = (doc.get("leave_approver") or "").strip() or None
+		payload = build_attendance_regularization_approver_payload(doc, settings, approver=approver)
+		card = build_attendance_regularization_approval_card(payload, decision=decision)
+		if decided:
+			card = build_attendance_regularization_resolved_card(doc, settings)
+		return card
+
+	return None
 
 
 def build_rule_card(payload: dict) -> dict:
@@ -1189,6 +1239,13 @@ def handle_rule_card_action(
 			fallback_service_url=service_url,
 			fallback_conversation_id=conversation_id,
 		)
+		notify_creator_of_decision(
+			doc,
+			action=result.get("action") or result.get("status") or "",
+			action_by=result.get("action_by") or "",
+			status=result.get("status") or "",
+			settings=settings,
+		)
 	except Exception:
 		frappe.log_error(
 			title=f"Teams Rule Card Update Failed ({doctype} {document})",
@@ -1240,7 +1297,12 @@ def _sync_rule_cards(
 ) -> None:
 	"""Replace every delivered card of this document with the resolved card."""
 	try:
-		card = build_rule_card(build_resolved_payload(config, doc, result, settings))
+		if _use_builtin_card(config) and doc.doctype == "Attendance Regularization":
+			card = _build_builtin_rule_card(config, doc, settings, decided=result)
+		elif _use_builtin_card(config) and (result.get("status") or "") in ("Approved", "Rejected"):
+			card = _build_builtin_rule_card(config, doc, settings, decided=result)
+		else:
+			card = build_rule_card(build_resolved_payload(config, doc, result, settings))
 		logs = frappe.get_all(
 			LOG_DOCTYPE,
 			filters={
