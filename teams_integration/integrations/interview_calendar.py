@@ -23,6 +23,9 @@ def on_interview_after_insert(doc, method=None):
 	if not cint(settings.enabled):
 		return
 
+	if not cint(doc.get("generate_interview_link")):
+		return
+
 	if not (doc.get("scheduled_on") and doc.get("from_time") and doc.get("to_time")):
 		return
 
@@ -157,20 +160,41 @@ def create_teams_calendar_event(
 			}
 		)
 
-	interview_round = doc.get("interview_round") or _("Interview")
-	subject = f"{interview_round} - {applicant_name or doc.get('job_applicant') or doc.name}"
+	interview_round = doc.get("custom_interview_round_name") or doc.get("interview_round") or _("Interview")
+	interview_type = doc.get("interview_type") or ""
+	applicant_display = applicant_name or doc.get("job_applicant") or doc.name
+	subject = f"{interview_round} - {applicant_display}"
 
 	start_dt = _format_graph_datetime(doc.scheduled_on, doc.from_time)
 	end_dt = _format_graph_datetime(doc.scheduled_on, doc.to_time)
+
+	scheduled_date_str = format_date(doc.scheduled_on)
+	from_time_str = format_time(doc.from_time)
+	to_time_str = format_time(doc.to_time)
+
+	body_rows = [
+		("Applicant", applicant_display),
+		("Interview Type", interview_type),
+		("Interview Round", interview_round),
+		("Scheduled On", scheduled_date_str),
+		("From Time", from_time_str),
+		("To Time", to_time_str),
+		("Reference", doc.name),
+	]
+	rows_html = "".join(
+		f"<tr><td style=\"padding:4px 12px 4px 0;font-weight:600;\">{frappe.utils.escape_html(label)}</td>"
+		f"<td style=\"padding:4px 0;\">{frappe.utils.escape_html(str(val))}</td></tr>"
+		for label, val in body_rows
+		if val
+	)
 
 	payload = {
 		"subject": subject,
 		"body": {
 			"contentType": "HTML",
 			"content": (
-				f"<p>Interview scheduled for <b>{frappe.utils.escape_html(applicant_name or doc.get('job_applicant') or '')}</b> "
-				f"({frappe.utils.escape_html(interview_round)}).</p>"
-				f"<p>Reference: {frappe.utils.escape_html(doc.name)}</p>"
+				f"<p>Interview scheduled for <b>{frappe.utils.escape_html(applicant_display)}</b>.</p>"
+				f"<table style=\"border-collapse:collapse;\">{rows_html}</table>"
 			),
 		},
 		"start": {
@@ -219,26 +243,36 @@ def _send_meeting_link_to_applicant(
 	join_url: str,
 ) -> None:
 	"""Email the Teams meeting link and schedule details to the job applicant."""
-	interview_round = doc.get("interview_round") or _("Interview")
+	interview_round = doc.get("custom_interview_round_name") or doc.get("interview_round") or _("Interview")
+	interview_type = doc.get("interview_type") or ""
 	scheduled_date = format_date(doc.scheduled_on)
 	from_time = format_time(doc.from_time)
 	to_time = format_time(doc.to_time)
 	greeting_name = applicant_name or _("Candidate")
 
 	subject = _("Interview Scheduled: {0} on {1}").format(interview_round, scheduled_date)
+	type_line = (
+		f"<b>Interview Type:</b> {frappe.utils.escape_html(interview_type)}<br>"
+		if interview_type
+		else ""
+	)
 	message = _(
 		"<p>Dear {0},</p>"
 		"<p>Your <b>{1}</b> has been scheduled.</p>"
-		"<p><b>Date:</b> {2}<br>"
-		"<b>Time:</b> {3} - {4}</p>"
-		"<p><b>Microsoft Teams Meeting Link:</b> <a href=\"{5}\">{5}</a></p>"
+		"<p>{2}"
+		"<b>Scheduled On:</b> {3}<br>"
+		"<b>Time:</b> {4} - {5}<br>"
+		"<b>Reference:</b> {6}</p>"
+		"<p><b>Microsoft Teams Meeting Link:</b> <a href=\"{7}\">{7}</a></p>"
 		"<p>Best regards,<br>HR Team</p>"
 	).format(
 		frappe.utils.escape_html(greeting_name),
 		frappe.utils.escape_html(interview_round),
+		type_line,
 		frappe.utils.escape_html(scheduled_date),
 		frappe.utils.escape_html(from_time),
 		frappe.utils.escape_html(to_time),
+		frappe.utils.escape_html(doc.name),
 		frappe.utils.escape_html(join_url),
 	)
 

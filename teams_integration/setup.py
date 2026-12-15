@@ -181,4 +181,24 @@ def get_custom_fields() -> dict:
 		"Attendance Regularization": _build_attendance_regularization_fields(
 			insert_after="amended_from"
 		),
+		"Interview Type": [
+			{
+				"fieldname": "generate_interview_link",
+				"fieldtype": "Check",
+				"label": _("Generate Interview Link"),
+				"insert_after": "description",
+				"default": "0",
+			},
+		],
+		"Interview": [
+			{
+				"fieldname": "generate_interview_link",
+				"fieldtype": "Check",
+				"label": _("Generate Interview Link"),
+				"insert_after": "interview_type",
+				"fetch_from": "interview_type.generate_interview_link",
+				"fetch_if_empty": 0,
+				"default": "0",
+			},
+		],
 	}
