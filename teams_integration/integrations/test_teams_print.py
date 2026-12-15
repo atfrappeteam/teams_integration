@@ -97,6 +97,9 @@ class TestTeamsPrint(FrappeTestCase):
 		self.assertEqual(data["action"], "Print")
 		self.assertEqual(data["doctype"], "Leave Application")
 		self.assertEqual(data["document"], "HR-APP-0001")
+		# Only default/positive/destructive are valid here: Graph rejects the
+		# whole card with HTTP 400 BadSyntax for anything else.
+		self.assertEqual(action["card"]["actions"][0]["style"], "positive")
 
 	@patch("teams_integration.integrations.teams_print.has_print_formats", return_value=False)
 	def test_print_action_skipped_when_no_format_is_enabled(self, _mock_formats):

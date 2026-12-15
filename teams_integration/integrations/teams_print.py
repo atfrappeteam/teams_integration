@@ -84,7 +84,7 @@ def build_print_card_action(doctype: str, document: str) -> dict | None:
 				{
 					"type": "Action.Submit",
 					"title": _("Show Print Format"),
-					"style": "primary",
+					"style": "positive",
 					"data": {
 						"event": PRINT_EVENT,
 						"action": PRINT_ACTION,
