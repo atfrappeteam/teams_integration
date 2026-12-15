@@ -30,6 +30,14 @@ from teams_integration.integrations.printing import get_print_url
 from teams_integration.integrations.teams_print import get_enabled_print_formats
 
 
+def _has_enabled_rule(doctype: str) -> bool:
+	"""Return True if an enabled Teams Notification Rule exists for the DocType."""
+	return frappe.db.exists(
+		"Teams Notification Rule",
+		{"enabled": 1, "target_doctype": doctype},
+	)
+
+
 def resolve_user_email(user_id: str | None) -> str:
 	"""Resolve a Frappe User's email address (falling back to the User ID itself)."""
 	if not user_id:
@@ -144,6 +152,8 @@ def on_leave_application_update(doc, method=None):
 		return
 	if getattr(doc.flags, "skip_teams_notification", False):
 		return
+	if _has_enabled_rule("Leave Application"):
+		return
 	if doc.docstatus != 0 or doc.status != "Open" or not doc.leave_approver:
 		return
 
@@ -160,6 +170,8 @@ def on_leave_application_submit(doc, method=None):
 	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
 		return
 	if getattr(doc.flags, "skip_teams_notification", False):
+		return
+	if _has_enabled_rule("Leave Application"):
 		return
 	if doc.docstatus != 1 or doc.status not in ("Approved", "Rejected"):
 		return
@@ -178,6 +190,8 @@ def on_expense_claim_update(doc, method=None):
 		return
 	if getattr(doc.flags, "skip_teams_notification", False):
 		return
+	if _has_enabled_rule("Expense Claim"):
+		return
 	if doc.docstatus != 0 or doc.approval_status != "Draft" or not doc.expense_approver:
 		return
 
@@ -194,6 +208,8 @@ def on_expense_claim_submit(doc, method=None):
 	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
 		return
 	if getattr(doc.flags, "skip_teams_notification", False):
+		return
+	if _has_enabled_rule("Expense Claim"):
 		return
 	if doc.docstatus != 1 or doc.approval_status not in ("Approved", "Rejected"):
 		return
@@ -215,6 +231,8 @@ def on_attendance_regularization_update(doc, method=None):
 	resolve_leave_approver(doc)
 
 	if getattr(doc.flags, "skip_teams_notification", False):
+		return
+	if _has_enabled_rule("Attendance Regularization"):
 		return
 
 	state = (doc.get("workflow_state") or "").strip()
@@ -246,6 +264,8 @@ def on_attendance_regularization_submit(doc, method=None):
 	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate:
 		return
 	if getattr(doc.flags, "skip_teams_notification", False):
+		return
+	if _has_enabled_rule("Attendance Regularization"):
 		return
 	if doc.docstatus != 1:
 		return

@@ -140,6 +140,11 @@ def invalidate_rules_cache() -> None:
 		cache.delete_value(RULE_DOCTYPES_CACHE_KEY)
 
 
+def has_enabled_rule(doctype: str) -> bool:
+	"""Quick check: does this DocType have at least one enabled rule with enabled rows?"""
+	return bool(get_enabled_rules(doctype))
+
+
 def get_enabled_rules(doctype: str) -> list[frappe._dict]:
 	"""Return enabled configurations for a DocType, each with its enabled rows."""
 	configs = frappe.get_all(
