@@ -11,7 +11,7 @@ from frappe.utils import add_days, cint, flt, format_date, get_url, nowdate
 
 from teams_integration.integrations.teams_bot import (
 	_get_user_first_name,
-	_post_bot_activity,
+	send_bot_card_to_conversation,
 	send_bot_text_reply,
 )
 
@@ -189,20 +189,12 @@ def _get_employee_for_user(email: str) -> dict[str, Any] | None:
 
 
 def _send_card(service_url: str, conversation_id: str, card: dict[str, Any], summary: str, settings) -> None:
-	_post_bot_activity(
+	send_bot_card_to_conversation(
 		service_url,
 		conversation_id,
-		{
-			"type": "message",
-			"summary": summary,
-			"attachments": [
-				{
-					"contentType": "application/vnd.microsoft.card.adaptive",
-					"content": card,
-				}
-			],
-		},
+		card,
 		settings,
+		summary_text=summary,
 	)
 
 

@@ -1361,20 +1361,12 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				first_name = _get_user_first_name(resolved_email, sender)
 				bot_name = ((activity.get("recipient") or {}).get("name") or "").strip() or "TeamKlick"
 				welcome_card = _build_welcome_card(first_name, bot_name=bot_name)
-				_post_bot_activity(
+				send_bot_card_to_conversation(
 					service_url,
 					conversation_id,
-					{
-						"type": "message",
-						"summary": f"Hi {first_name}, welcome to {bot_name}!",
-						"attachments": [
-							{
-								"contentType": "application/vnd.microsoft.card.adaptive",
-								"content": welcome_card,
-							}
-						],
-					},
+					welcome_card,
 					settings,
+					summary_text=f"Hi {first_name}, welcome to {bot_name}!",
 				)
 
 	return {"ok": True}
