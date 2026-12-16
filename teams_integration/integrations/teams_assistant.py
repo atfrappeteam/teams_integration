@@ -396,6 +396,64 @@ def _send_apply_leave_card(
 	_send_card(service_url, conversation_id, card, "Apply for Leave", settings)
 
 
+def _get_subordinate_employee_ids(root_employee_ids: list[str]) -> list[str]:
+	"""Return all active Employee IDs in the reports_to hierarchy under root_employee_ids (inclusive)."""
+	visited: set[str] = set()
+	queue: list[str] = [emp_id for emp_id in root_employee_ids if emp_id]
+	while queue:
+		current = queue.pop(0)
+		if current in visited:
+			continue
+		visited.add(current)
+		direct_reports = frappe.get_all(
+			"Employee",
+			filters={"status": "Active", "reports_to": current},
+			pluck="name",
+		)
+		for child in direct_reports:
+			if child not in visited:
+				queue.append(child)
+	return list(visited)
+
+
+def _get_authorized_employee_ids(resolved_email: str) -> list[str] | None:
+	"""Return authorized Employee IDs via reports_to hierarchy, or None for full access.
+
+	If the user has no User Permission for 'User' or 'Employee', they are treated as
+	an administrator with visibility across all active employees.
+	"""
+	if resolved_email == "Administrator":
+		return None
+
+	user_perms = frappe.get_all(
+		"User Permission",
+		filters={"user": resolved_email, "allow": ["in", ["Employee", "User"]]},
+		fields=["allow", "for_value"],
+	)
+	if not user_perms:
+		return None
+
+	root_ids: list[str] = []
+	emp = _get_employee_for_user(resolved_email)
+	if emp:
+		root_ids.append(emp["name"])
+
+	for perm in user_perms:
+		if perm.allow == "Employee" and perm.for_value:
+			root_ids.append(perm.for_value)
+		elif perm.allow == "User" and perm.for_value:
+			mapped_emp = frappe.db.get_value(
+				"Employee", {"user_id": perm.for_value, "status": "Active"}, "name"
+			)
+			if mapped_emp:
+				root_ids.append(mapped_emp)
+
+	if not root_ids:
+		return []
+
+	return _get_subordinate_employee_ids(root_ids)
+
+
 def _send_who_is_on_leave(
 	resolved_email: str,
 	target_date: str,
@@ -403,23 +461,29 @@ def _send_who_is_on_leave(
 	conversation_id: str,
 	settings,
 ) -> None:
-	employee = _get_employee_for_user(resolved_email)
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	date_label = format_date(target_date)
+
+	if authorized_ids is not None and not authorized_ids:
+		send_bot_text_reply(service_url, conversation_id, f"No one in your team is on leave on {date_label}.", settings)
+		return
+
 	filters: dict[str, Any] = {
 		"status": "Approved",
 		"docstatus": 1,
 		"from_date": ["<=", target_date],
 		"to_date": [">=", target_date],
 	}
-	if employee and employee.get("department"):
-		filters["department"] = employee["department"]
+	if authorized_ids is not None:
+		filters["employee"] = ["in", authorized_ids]
 
 	leaves = frappe.get_all(
 		"Leave Application",
 		filters=filters,
 		fields=["employee_name", "leave_type"],
-		limit=20,
+		order_by="employee_name asc",
+		limit=50,
 	)
-	date_label = format_date(target_date)
 	if not leaves:
 		send_bot_text_reply(service_url, conversation_id, f"No one in your team is on leave on {date_label}.", settings)
 		return
@@ -440,24 +504,26 @@ def _send_team_availability(
 	conversation_id: str,
 	settings,
 ) -> None:
-	employee = _get_employee_for_user(resolved_email)
-	emp_filters: dict[str, Any] = {"status": "Active"}
-	if employee and employee.get("department"):
-		emp_filters["department"] = employee["department"]
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	date_label = format_date(target_date)
 
-	total = frappe.db.count("Employee", emp_filters)
+	emp_filters: dict[str, Any] = {"status": "Active"}
 	leave_filters: dict[str, Any] = {
 		"status": "Approved",
 		"docstatus": 1,
 		"from_date": ["<=", target_date],
 		"to_date": [">=", target_date],
 	}
-	if employee and employee.get("department"):
-		leave_filters["department"] = employee["department"]
+	if authorized_ids is not None:
+		if not authorized_ids:
+			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+			return
+		emp_filters["name"] = ["in", authorized_ids]
+		leave_filters["employee"] = ["in", authorized_ids]
 
+	total = frappe.db.count("Employee", emp_filters)
 	on_leave = frappe.db.count("Leave Application", leave_filters)
 	available = max(cint(total) - cint(on_leave), 0)
-	date_label = format_date(target_date)
 
 	card = {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
@@ -517,10 +583,17 @@ def send_daily_management_summary() -> None:
 		mgr_email = mgr["user_id"].strip().lower()
 		first_name = (mgr.get("first_name") or mgr.get("employee_name") or "there").split()[0]
 
-		team_members = frappe.get_all(
-			"Employee",
-			filters={"status": "Active", "reports_to": mgr_emp_id},
-			fields=["name", "date_of_birth"],
+		subordinate_ids = [
+			emp_id for emp_id in _get_subordinate_employee_ids([mgr_emp_id]) if emp_id != mgr_emp_id
+		]
+		team_members = (
+			frappe.get_all(
+				"Employee",
+				filters={"name": ["in", subordinate_ids], "status": "Active"},
+				fields=["name", "date_of_birth"],
+			)
+			if subordinate_ids
+			else []
 		)
 		team_ids = [m["name"] for m in team_members]
 		total_employees = len(team_ids)
