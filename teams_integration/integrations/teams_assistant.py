@@ -150,11 +150,22 @@ def handle_submit_leave_request(
 		)
 		return
 
+	leave_approver = _resolve_employee_leave_approver(employee["name"])
+	if not leave_approver:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"No Leave Approver is configured on your Employee or Department record. Please contact HR.",
+			settings,
+		)
+		return
+
 	try:
 		doc = frappe.get_doc(
 			{
 				"doctype": "Leave Application",
 				"employee": employee["name"],
+				"leave_approver": leave_approver,
 				"leave_type": leave_type,
 				"from_date": from_date,
 				"to_date": to_date,
@@ -186,6 +197,30 @@ def _get_employee_for_user(email: str) -> dict[str, Any] | None:
 		["name", "employee_name", "department", "company"],
 		as_dict=True,
 	)
+
+
+def _resolve_employee_leave_approver(employee_id: str) -> str | None:
+	"""Resolve the employee's Leave Approver via HRMS helper, Employee.leave_approver, or reports_to."""
+	try:
+		from hrms.hr.doctype.leave_application.leave_application import get_leave_approver
+
+		approver = (get_leave_approver(employee_id) or "").strip()
+		if approver:
+			return approver
+	except Exception:
+		pass
+
+	approver = (frappe.db.get_value("Employee", employee_id, "leave_approver") or "").strip()
+	if approver:
+		return approver
+
+	reports_to = frappe.db.get_value("Employee", employee_id, "reports_to")
+	if reports_to:
+		mgr_user = (frappe.db.get_value("Employee", reports_to, "user_id") or "").strip()
+		if mgr_user:
+			return mgr_user
+
+	return None
 
 
 def _send_card(service_url: str, conversation_id: str, card: dict[str, Any], summary: str, settings) -> None:
