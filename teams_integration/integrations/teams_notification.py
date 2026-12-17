@@ -814,6 +814,9 @@ def notify_creator_of_decision(doc, *, action: str, action_by: str, status: str 
 		if rejection_reason:
 			facts.append({"title": "Rejection Reason:", "value": rejection_reason})
 
+		status_lower = f"{action} {status_label}".lower()
+		decision_verb = "Approved" if "approv" in status_lower else ("Rejected" if "reject" in status_lower else str(status_label))
+
 		card = {
 			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 			"type": "AdaptiveCard",
@@ -822,19 +825,19 @@ def notify_creator_of_decision(doc, *, action: str, action_by: str, status: str 
 			"body": [
 				{
 					"type": "Container",
-					"style": "good" if "approv" in action.lower() or "approv" in str(status_label).lower() else "attention",
+					"style": "good" if "approv" in status_lower else "attention",
 					"bleed": True,
 					"items": [
 						{
 							"type": "TextBlock",
-							"text": f"{doctype} {status_label}",
+							"text": f"{doctype} {decision_verb}",
 							"weight": "Bolder",
 							"size": "Medium",
 							"wrap": True,
 						},
 						{
 							"type": "TextBlock",
-							"text": f"{name} • {status_label} by {actor_name}",
+							"text": f"{name} • {decision_verb} by {actor_name}",
 							"isSubtle": True,
 							"spacing": "None",
 							"wrap": True,
