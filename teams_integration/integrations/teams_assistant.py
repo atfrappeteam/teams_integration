@@ -521,11 +521,11 @@ def handle_submit_leave_request(
 	to_date = (value.get("to_date") or "").strip()
 	reason = (value.get("reason") or "").strip()
 
-	if not (leave_type and from_date and to_date):
+	if not (leave_type and from_date and to_date and reason):
 		send_bot_text_reply(
 			service_url,
 			conversation_id,
-			"Please select Leave Type, From Date, and To Date.",
+			"Please fill in all mandatory fields: Leave Type, From Date, To Date, and Reason.",
 			settings,
 		)
 		return
@@ -1090,6 +1090,8 @@ def _send_apply_leave_card(
 						"id": "leave_type",
 						"label": "Leave Type",
 						"style": "compact",
+						"isRequired": True,
+						"errorMessage": "Leave Type is required.",
 						"value": selected_lt,
 						"choices": choices,
 					},
@@ -1097,18 +1099,24 @@ def _send_apply_leave_card(
 						"type": "Input.Date",
 						"id": "from_date",
 						"label": "From Date",
+						"isRequired": True,
+						"errorMessage": "From Date is required.",
 						"value": from_dt,
 					},
 					{
 						"type": "Input.Date",
 						"id": "to_date",
 						"label": "To Date",
+						"isRequired": True,
+						"errorMessage": "To Date is required.",
 						"value": to_dt,
 					},
 					{
 						"type": "Input.Text",
 						"id": "reason",
 						"label": "Reason",
+						"isRequired": True,
+						"errorMessage": "Reason is required.",
 						"isMultiline": True,
 						"placeholder": "Enter reason for leave",
 					},
