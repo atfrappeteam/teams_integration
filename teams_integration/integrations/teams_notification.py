@@ -524,6 +524,22 @@ def send_expense_claim_employee_status_notification(expense_claim: str):
 	)
 
 
+def _get_live_leave_balance(doc) -> float:
+	"""Return the live available leave balance for a Leave Application."""
+	balance = flt(getattr(doc, "leave_balance", 0))
+	if balance:
+		return balance
+	if not (getattr(doc, "employee", None) and getattr(doc, "leave_type", None)):
+		return 0.0
+	try:
+		from hrms.hr.doctype.leave_application.leave_application import get_leave_balance_on
+
+		as_of = doc.from_date or frappe.utils.nowdate()
+		return flt(get_leave_balance_on(doc.employee, doc.leave_type, as_of))
+	except Exception:
+		return balance
+
+
 def build_approver_payload(doc, settings) -> dict:
 	"""Build JSON payload for the Leave Approver Adaptive Card."""
 	base_url = get_erpnext_base_url(settings)
@@ -547,7 +563,7 @@ def build_approver_payload(doc, settings) -> dict:
 		"half_day": cint(doc.half_day),
 		"half_day_date": str(doc.half_day_date) if doc.half_day_date else "",
 		"total_leave_days": flt(doc.total_leave_days),
-		"leave_balance": flt(doc.leave_balance),
+		"leave_balance": _get_live_leave_balance(doc),
 		"reason": (doc.description or "").strip() or "No reason provided",
 		"status": doc.status,
 		"posting_date": str(doc.posting_date) if doc.posting_date else "",

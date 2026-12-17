@@ -638,6 +638,16 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		reject_placeholder="Enter reason for rejecting this leave request...",
 		open_url=payload["leave_application_url"],
 	)
+	leave_balance = flt(payload.get("leave_balance"))
+	if not leave_balance and payload.get("employee") and payload.get("leave_type"):
+		try:
+			from hrms.hr.doctype.leave_application.leave_application import get_leave_balance_on
+
+			as_of = payload.get("from_date") or frappe.utils.nowdate()
+			leave_balance = flt(get_leave_balance_on(payload["employee"], payload["leave_type"], as_of))
+		except Exception:
+			pass
+
 	return _build_adaptive_card(
 		title="Leave Approval Request",
 		subtitle=f"{payload['employee_name']} • {role_line}",
@@ -647,7 +657,7 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		kpi_items=[
 			("From Date", payload["from_date_formatted"]),
 			("To Date", payload["to_date_formatted"]),
-			("Available Balance", str(payload.get("leave_balance", 0))),
+			("Available Balance", f"{leave_balance:g}"),
 		],
 		facts=facts,
 		actions=actions,

@@ -684,6 +684,19 @@ def _lock_submitted_leave_card(
 		frappe.log_error(title="Teams Lock Apply Leave Card Warning", message=frappe.get_traceback())
 
 
+def _parse_time_input(raw_time: str) -> str | None:
+	"""Parse flexible time strings (e.g. '09:34', '9:34 AM', '18:45') into 'HH:MM:SS'."""
+	cleaned = re.sub(r"\s+", " ", (raw_time or "").strip()).upper()
+	if not cleaned:
+		return None
+	for fmt in ("%H:%M:%S", "%H:%M", "%I:%M %p", "%I:%M%p", "%I %p"):
+		try:
+			return datetime.strptime(cleaned, fmt).strftime("%H:%M:%S")
+		except ValueError:
+			continue
+	return None
+
+
 def _get_select_choices(meta, fieldname: str, fallback: list[str]) -> list[dict[str, str]]:
 	"""Return Adaptive Card ChoiceSet options from a DocType Select field."""
 	field = meta.get_field(fieldname) if meta else None
@@ -744,10 +757,10 @@ def _send_apply_regularization_card(
 					"width": "stretch",
 					"items": [
 						{
-							"type": "Input.Time",
+							"type": "Input.Text",
 							"id": "in_time",
 							"label": "In Time * (optional if WFH)",
-							"value": "09:30",
+							"placeholder": "e.g. 09:34 or 9:34 AM",
 						}
 					],
 				},
@@ -756,10 +769,10 @@ def _send_apply_regularization_card(
 					"width": "stretch",
 					"items": [
 						{
-							"type": "Input.Time",
+							"type": "Input.Text",
 							"id": "out_time",
 							"label": "Out Time * (optional if WFH)",
-							"value": "18:30",
+							"placeholder": "e.g. 18:45 or 6:45 PM",
 						}
 					],
 				},
@@ -888,6 +901,17 @@ def handle_submit_attendance_regularization(
 		)
 		return
 
+	in_time_full = _parse_time_input(in_time) if in_time else ""
+	out_time_full = _parse_time_input(out_time) if out_time else ""
+	if not is_wfh and (not in_time_full or not out_time_full):
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Invalid time format. Please enter In Time and Out Time like `09:34` or `9:34 AM`.",
+			settings,
+		)
+		return
+
 	meta = frappe.get_meta("Attendance Regularization")
 	status_opts = [o["value"] for o in _get_select_choices(meta, "attendance_status", ["Present", "Work From Home"])]
 	if is_wfh and "Work From Home" in status_opts:
@@ -911,9 +935,6 @@ def handle_submit_attendance_regularization(
 			settings,
 		)
 		return
-
-	in_time_full = f"{in_time}:00" if len(in_time) == 5 else in_time
-	out_time_full = f"{out_time}:00" if len(out_time) == 5 else out_time
 
 	original_user = frappe.session.user
 	created_name = None
