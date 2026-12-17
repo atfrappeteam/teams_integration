@@ -1,0 +1,1638 @@
+# Copyright (c) 2026, Assimilate Technologies Pvt Ltd and contributors
+# For license information, please see license.txt
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Any
+
+import frappe
+from frappe import _
+from frappe.utils import add_days, cint, flt, format_date, getdate, get_url, nowdate, strip_html_tags
+
+from teams_integration.integrations.teams_bot import (
+	_get_user_first_name,
+	send_bot_card_to_conversation,
+	send_bot_text_reply,
+)
+
+_STOP_WORDS = {
+	"a", "an", "and", "any", "apply", "are", "as", "at", "avail", "availability", "available",
+	"balance", "balances", "birthday", "birthdays", "by", "can", "check", "contact", "count",
+	"current", "date", "day", "days", "department", "designation", "detail", "details", "do",
+	"email", "employee", "employees", "for", "from", "get", "give", "have", "hello", "help",
+	"hey", "hi", "his", "her", "holiday", "holidays", "how", "i", "id", "in", "info",
+	"information", "is", "know", "leave", "leaves", "list", "manager", "many", "me", "member",
+	"members", "mobile", "month", "my", "name", "need", "next", "number", "of", "on", "or",
+	"pending", "people", "phone", "please", "present", "absent", "remaining", "report",
+	"reporting", "reports", "request", "requests", "schedule", "show", "status", "summary",
+	"take", "team", "tell", "the", "their", "this", "to", "today", "tomorrow", "total", "type",
+	"upcoming", "user", "want", "what", "when", "where", "which", "who", "whose", "will", "with",
+	"work", "yesterday", "you", "your", "approval", "approvals", "attendance",
+}
+
+_LEAVE_TYPE_ALIASES = {
+	"cl": "casual leave",
+	"sl": "sick leave",
+	"el": "earned leave",
+	"pl": "privilege leave",
+	"lwp": "leave without pay",
+	"lop": "leave without pay",
+	"ml": "maternity leave",
+	"comp off": "compensatory off",
+	"compoff": "compensatory off",
+}
+
+
+def handle_quick_query(
+	query: str,
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	sender: dict[str, Any] | None = None,
+) -> None:
+	"""Handle quick-action button clicks from the welcome card."""
+	first_name = _get_user_first_name(resolved_email, sender)
+	if query == "pending_approvals":
+		_send_pending_approvals(resolved_email, service_url, conversation_id, settings)
+	elif query == "leave_balance":
+		_send_leave_balance(resolved_email, first_name, service_url, conversation_id, settings)
+	elif query == "apply_leave":
+		_send_apply_leave_card(resolved_email, service_url, conversation_id, settings)
+	elif query == "team_availability":
+		_send_team_availability(resolved_email, nowdate(), service_url, conversation_id, settings)
+	else:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Hi {first_name}! How can I help you today?",
+			settings,
+		)
+
+
+def handle_text_message(
+	text: str,
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	sender: dict[str, Any] | None = None,
+) -> None:
+	"""Route natural-language user messages to dynamic ERPNext HRMS queries and actions."""
+	first_name = _get_user_first_name(resolved_email, sender)
+	raw_text = (text or "").strip()
+	cleaned = raw_text.lower()
+
+	if cleaned in ("hi", "hello", "hey", "hii", "good morning", "good afternoon", "good evening"):
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Hi {first_name}! How can I help you today?",
+			settings,
+		)
+		return
+
+	if any(word in cleaned.split() for word in ("thanks", "thx", "ty")) or "thank you" in cleaned:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"You're welcome, {first_name}!",
+			settings,
+		)
+		return
+
+	if cleaned in ("help", "what can you do", "menu", "options", "?"):
+		_send_help_reply(first_name, service_url, conversation_id, settings)
+		return
+
+	if ("pending" in cleaned and "approval" in cleaned) or cleaned in ("approvals", "pending"):
+		_send_pending_approvals(resolved_email, service_url, conversation_id, settings)
+		return
+
+	target_date, explicit_date = _parse_target_date(raw_text)
+	leave_type = _match_leave_type(raw_text)
+
+	if "balance" in cleaned or (leave_type and any(w in cleaned for w in ("remaining", "left", "available", "how many"))):
+		_handle_leave_balance_query(
+			raw_text=raw_text,
+			resolved_email=resolved_email,
+			first_name=first_name,
+			leave_type=leave_type,
+			service_url=service_url,
+			conversation_id=conversation_id,
+			settings=settings,
+		)
+		return
+
+	if "holiday" in cleaned:
+		_send_upcoming_holidays(resolved_email, service_url, conversation_id, settings)
+		return
+
+	if "birthday" in cleaned:
+		_send_upcoming_birthdays(resolved_email, service_url, conversation_id, settings)
+		return
+
+	if "leave" in cleaned and any(k in cleaned for k in ("need", "apply", "want", "take", "request")):
+		if not _mentions_self(cleaned):
+			caller = _get_employee_for_user(resolved_email)
+			target_emp, err = _find_target_employee(raw_text, resolved_email, leave_type=leave_type)
+			if err or (target_emp and (not caller or target_emp["name"] != caller["name"])):
+				send_bot_text_reply(
+					service_url,
+					conversation_id,
+					"You can only apply for leave under your own employee record. Applying leave for another employee is not allowed.",
+					settings,
+				)
+				return
+		_send_apply_leave_card(
+			resolved_email,
+			service_url,
+			conversation_id,
+			settings,
+			default_from_date=target_date,
+			default_to_date=target_date,
+			default_leave_type=leave_type,
+		)
+		return
+
+	if "on leave" in cleaned or "absent" in cleaned or ("who" in cleaned and "leave" in cleaned):
+		_send_who_is_on_leave(resolved_email, target_date, service_url, conversation_id, settings)
+		return
+
+	if "available" in cleaned or "availability" in cleaned:
+		_send_team_availability(
+			resolved_email,
+			target_date,
+			service_url,
+			conversation_id,
+			settings,
+			include_names=("who" in cleaned or "list" in cleaned or "members" in cleaned),
+		)
+		return
+
+	if "attendance" in cleaned or "present" in cleaned or "checked in" in cleaned:
+		_handle_attendance_query(
+			raw_text=raw_text,
+			resolved_email=resolved_email,
+			target_date=target_date,
+			service_url=service_url,
+			conversation_id=conversation_id,
+			settings=settings,
+		)
+		return
+
+	if any(k in cleaned for k in ("my team", "who reports", "reportees", "subordinates", "team members")):
+		_send_team_roster(resolved_email, service_url, conversation_id, settings)
+		return
+
+	if any(k in cleaned for k in ("manager", "reports to", "email", "phone", "mobile", "department", "designation", "details", "info")):
+		_handle_employee_info_query(
+			raw_text=raw_text,
+			resolved_email=resolved_email,
+			service_url=service_url,
+			conversation_id=conversation_id,
+			settings=settings,
+		)
+		return
+
+	if "leave" in cleaned:
+		_handle_leave_status_query(
+			raw_text=raw_text,
+			resolved_email=resolved_email,
+			target_date=target_date if explicit_date else None,
+			service_url=service_url,
+			conversation_id=conversation_id,
+			settings=settings,
+		)
+		return
+
+	# Last fallback: if the user typed an employee's name, show their authorized profile/summary
+	target_emp, err = _find_target_employee(raw_text, resolved_email)
+	if err:
+		send_bot_text_reply(service_url, conversation_id, err, settings)
+		return
+	if target_emp and not _mentions_self(cleaned):
+		_send_employee_profile_card(target_emp, service_url, conversation_id, settings)
+		return
+
+	_send_help_reply(first_name, service_url, conversation_id, settings)
+
+
+def _send_help_reply(first_name: str, service_url: str, conversation_id: str, settings) -> None:
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		(
+			f"Hi {first_name}, here's what you can ask me:\n"
+			"• **Leave Balance**: \"My leave balance\", \"Show Rahul Casual Leave balance\"\n"
+			"• **Apply Leave**: \"I need leave tomorrow\", \"Apply Earned Leave on 20 Dec\"\n"
+			"• **Team Leave & Availability**: \"Who is on leave today?\", \"Who is available tomorrow?\"\n"
+			"• **Approvals**: \"Any pending approvals?\"\n"
+			"• **Attendance**: \"Who is present today?\", \"Rahul attendance today\"\n"
+			"• **Team & Directory**: \"My team\", \"Rahul's manager\", \"Rahul email\"\n"
+			"• **Holidays & Birthdays**: \"Upcoming holidays\", \"Upcoming birthdays\""
+		),
+		settings,
+	)
+
+
+def _mentions_self(cleaned_text: str) -> bool:
+	tokens = set(re.findall(r"[a-z0-9]+", cleaned_text))
+	return bool(tokens & {"my", "me", "i", "myself"})
+
+
+def _parse_target_date(raw_text: str) -> tuple[str, bool]:
+	"""Extract a target date from text; returns (YYYY-MM-DD, was_explicit)."""
+	cleaned = raw_text.lower()
+	today = nowdate()
+
+	if "tomorrow" in cleaned or "tmrw" in cleaned:
+		return add_days(today, 1), True
+	if "yesterday" in cleaned:
+		return add_days(today, -1), True
+	if "today" in cleaned:
+		return today, True
+
+	# ISO YYYY-MM-DD
+	iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", raw_text)
+	if iso_match:
+		try:
+			return str(getdate(iso_match.group(1))), True
+		except Exception:
+			pass
+
+	# DD-MM-YYYY or DD/MM/YYYY
+	dmy_match = re.search(r"\b(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})\b", raw_text)
+	if dmy_match:
+		day, month, year = dmy_match.groups()
+		if len(year) == 2:
+			year = f"20{year}"
+		try:
+			dt = datetime(int(year), int(month), int(day))
+			return dt.strftime("%Y-%m-%d"), True
+		except Exception:
+			pass
+
+	# Month name formats: "18 Dec", "21st December 2026", "Dec 18", "December 21st"
+	month_names = (
+		"jan|january|feb|february|mar|march|apr|april|may|jun|june|"
+		"jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december"
+	)
+	m1 = re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({month_names})(?:,?\s+(\d{{4}}))?\b", cleaned)
+	m2 = re.search(rf"\b({month_names})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?\b", cleaned)
+	day_str, mon_str, yr_str = None, None, None
+	if m1:
+		day_str, mon_str, yr_str = m1.groups()
+	elif m2:
+		mon_str, day_str, yr_str = m2.groups()
+
+	if day_str and mon_str:
+		year_val = int(yr_str) if yr_str else getdate(today).year
+		mon_abbr = mon_str[:3].title()
+		try:
+			dt = datetime.strptime(f"{int(day_str)} {mon_abbr} {year_val}", "%d %b %Y")
+			return dt.strftime("%Y-%m-%d"), True
+		except Exception:
+			pass
+
+	return today, False
+
+
+def _match_leave_type(raw_text: str) -> str | None:
+	"""Match an ERPNext Leave Type name (or short code like CL/EL/SL) from user text."""
+	cleaned = raw_text.lower()
+	leave_types = frappe.get_all("Leave Type", pluck="name") or []
+	if not leave_types:
+		return None
+
+	# 1. Exact substring match (longest first)
+	for lt in sorted(leave_types, key=len, reverse=True):
+		if lt.lower() in cleaned:
+			return lt
+
+	# 2. Match abbreviation inside parentheses e.g. "Earned Leave (EL)" -> "el"
+	tokens = set(re.findall(r"[a-z0-9]+", cleaned))
+	for lt in leave_types:
+		paren_codes = re.findall(r"\(([^)]+)\)", lt.lower())
+		for code in paren_codes:
+			if code.strip() in tokens:
+				return lt
+
+	# 3. Match common alias keywords ("cl" -> "Casual Leave", etc.)
+	for alias, canonical in _LEAVE_TYPE_ALIASES.items():
+		if re.search(rf"\b{re.escape(alias)}\b", cleaned):
+			for lt in leave_types:
+				if canonical in lt.lower():
+					return lt
+
+	# 4. Match significant words of a Leave Type (e.g., "casual" -> "Casual Leave")
+	for lt in leave_types:
+		lt_words = [w for w in re.findall(r"[a-z0-9]+", lt.lower()) if w not in ("leave", "leaves", "of", "the")]
+		if lt_words and any(w in tokens for w in lt_words):
+			return lt
+
+	return None
+
+
+def _find_target_employee(
+	raw_text: str,
+	resolved_email: str,
+	leave_type: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+	"""Resolve a mentioned employee from text, enforcing hierarchy & User Permissions.
+
+	Returns (employee_dict, error_message).
+	If no other person is mentioned, returns (None, None) so callers know to use self.
+	"""
+	cleaned = raw_text.lower()
+
+	# Remove leave type words so e.g. "Earned Leave" isn't confused with an employee name
+	search_text = cleaned
+	if leave_type:
+		search_text = search_text.replace(leave_type.lower(), " ")
+
+	# Check explicit email in text
+	email_match = re.search(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", search_text)
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+
+	all_emps = frappe.get_all(
+		"Employee",
+		filters={"status": "Active"},
+		fields=["name", "employee_name", "first_name", "user_id", "department", "designation", "cell_number", "company_email", "reports_to"],
+	)
+
+	if email_match:
+		target_email = email_match.group(0).lower()
+		matched = [
+			e for e in all_emps
+			if (e.get("user_id") or "").strip().lower() == target_email
+			or (e.get("company_email") or "").strip().lower() == target_email
+		]
+		if not matched:
+			return None, f"No active employee found with email `{target_email}`."
+		emp = matched[0]
+		if authorized_ids is not None and emp["name"] not in authorized_ids:
+			return None, f"You don't have permission to view {emp['employee_name']}'s information."
+		return emp, None
+
+	# Check explicit Employee ID (e.g. HR-EMP-00001)
+	for emp in all_emps:
+		if emp["name"].lower() in search_text:
+			if authorized_ids is not None and emp["name"] not in authorized_ids:
+				return None, f"You don't have permission to view {emp['employee_name']}'s information."
+			return emp, None
+
+	# Tokenize text excluding common stop words and possessive "'s"
+	normalized = re.sub(r"'s\b", "", search_text)
+	raw_tokens = [t for t in re.findall(r"[a-z0-9]+", normalized) if t not in _STOP_WORDS and len(t) >= 2]
+	if not raw_tokens:
+		return None, None
+
+	# Score employees against query tokens
+	full_matches: list[dict[str, Any]] = []
+	partial_matches: list[tuple[int, dict[str, Any]]] = []
+	token_set = set(raw_tokens)
+
+	for emp in all_emps:
+		emp_name = (emp.get("employee_name") or "").strip()
+		if not emp_name:
+			continue
+		emp_lower = emp_name.lower()
+		if emp_lower in normalized:
+			full_matches.append(emp)
+			continue
+
+		name_parts = [p for p in re.findall(r"[a-z0-9]+", emp_lower) if len(p) >= 2]
+		overlap = sum(1 for p in name_parts if p in token_set)
+		if overlap > 0:
+			partial_matches.append((overlap, emp))
+
+	candidates: list[dict[str, Any]] = []
+	if full_matches:
+		candidates = full_matches
+	elif partial_matches:
+		max_score = max(score for score, _ in partial_matches)
+		candidates = [emp for score, emp in partial_matches if score == max_score]
+
+	if not candidates:
+		return None, None
+
+	# Filter by authorization
+	if authorized_ids is not None:
+		authorized_candidates = [e for e in candidates if e["name"] in authorized_ids]
+		if not authorized_candidates:
+			names = ", ".join(e["employee_name"] for e in candidates[:3])
+			return None, f"You don't have permission to view {names}'s information."
+		candidates = authorized_candidates
+
+	if len(candidates) == 1:
+		return candidates[0], None
+
+	# Prefer exact first_name match if unique among candidates
+	first_name_exact = [
+		e for e in candidates
+		if (e.get("first_name") or "").strip().lower() in token_set
+	]
+	if len(first_name_exact) == 1:
+		return first_name_exact[0], None
+
+	# Exclude the requester themselves if they accidentally matched a common word and another reportee matched
+	caller = _get_employee_for_user(resolved_email)
+	if caller and len(candidates) > 1 and not _mentions_self(cleaned):
+		others = [e for e in candidates if e["name"] != caller["name"]]
+		if len(others) == 1:
+			return others[0], None
+
+	names_list = ", ".join(f"{e['employee_name']} ({e['name']})" for e in candidates[:6])
+	return None, f"Multiple employees matched in your team: {names_list}. Please specify the full name."
+
+
+def handle_submit_leave_request(
+	value: dict[str, Any],
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	"""Create a Leave Application from the Teams Apply Leave Adaptive Card."""
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee linked to your email.",
+			settings,
+		)
+		return
+
+	requested_employee = (value.get("employee") or "").strip()
+	if requested_employee and requested_employee != employee["name"]:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"You can only apply for leave under your own employee record. Applying leave for another employee is not allowed.",
+			settings,
+		)
+		return
+
+	leave_type = (value.get("leave_type") or "").strip()
+	from_date = (value.get("from_date") or "").strip()
+	to_date = (value.get("to_date") or "").strip()
+	reason = (value.get("reason") or "").strip()
+
+	if not (leave_type and from_date and to_date):
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Please select Leave Type, From Date, and To Date.",
+			settings,
+		)
+		return
+
+	leave_approver = _resolve_employee_leave_approver(employee["name"])
+	if not leave_approver:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"No Leave Approver is configured on your Employee or Department record. Please contact HR.",
+			settings,
+		)
+		return
+
+	original_user = frappe.session.user
+	created_name = None
+	workflow_state = None
+	try:
+		if resolved_email and frappe.db.exists("User", resolved_email):
+			frappe.set_user(resolved_email)
+		doc = frappe.get_doc(
+			{
+				"doctype": "Leave Application",
+				"employee": employee["name"],
+				"leave_approver": leave_approver,
+				"leave_type": leave_type,
+				"from_date": from_date,
+				"to_date": to_date,
+				"description": reason or "Applied via Microsoft Teams",
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		created_name = doc.name
+		workflow_state = _auto_submit_leave_workflow(doc)
+		frappe.db.commit()
+	except Exception as exc:
+		frappe.log_error(title="Teams Apply Leave Error", message=frappe.get_traceback())
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Could not create leave request: {exc}",
+			settings,
+		)
+		return
+	finally:
+		frappe.set_user(original_user)
+
+	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		f"Leave request **{created_name}** ({leave_type}: {format_date(from_date)} to {format_date(to_date)}) has been submitted{state_suffix}.",
+		settings,
+	)
+
+
+def _auto_submit_leave_workflow(doc) -> str | None:
+	"""Automatically advance a newly created Leave Application out of Draft via its active Workflow."""
+	from frappe.model.workflow import apply_workflow, get_transitions, get_workflow_name
+
+	workflow_name = get_workflow_name(doc.doctype)
+	if not workflow_name:
+		return None
+
+	transitions = get_transitions(doc) or []
+	if not transitions:
+		return doc.get("workflow_state")
+
+	forward = [
+		t for t in transitions
+		if not any(bad in (t.get("action") or "").lower() for bad in ("cancel", "reject", "withdraw"))
+		and not any(bad in (t.get("next_state") or "").lower() for bad in ("cancel", "reject", "draft"))
+	]
+	if not forward:
+		return doc.get("workflow_state")
+
+	preferred = next(
+		(
+			t for t in forward
+			if any(kw in (t.get("action") or "").lower() or kw in (t.get("next_state") or "").lower()
+			       for kw in ("submit", "approval", "pending", "open"))
+		),
+		forward[0],
+	)
+
+	updated = apply_workflow(doc, preferred["action"])
+	return (updated.get("workflow_state") if updated else None) or doc.get("workflow_state")
+
+
+def _get_employee_for_user(email: str) -> dict[str, Any] | None:
+	return frappe.db.get_value(
+		"Employee",
+		{"user_id": email, "status": "Active"},
+		["name", "employee_name", "first_name", "user_id", "department", "designation", "company", "holiday_list", "reports_to"],
+		as_dict=True,
+	)
+
+
+def _resolve_employee_leave_approver(employee_id: str) -> str | None:
+	"""Resolve the employee's Leave Approver via HRMS helper, Employee.leave_approver, or reports_to."""
+	try:
+		from hrms.hr.doctype.leave_application.leave_application import get_leave_approver
+
+		approver = (get_leave_approver(employee_id) or "").strip()
+		if approver:
+			return approver
+	except Exception:
+		pass
+
+	approver = (frappe.db.get_value("Employee", employee_id, "leave_approver") or "").strip()
+	if approver:
+		return approver
+
+	reports_to = frappe.db.get_value("Employee", employee_id, "reports_to")
+	if reports_to:
+		mgr_user = (frappe.db.get_value("Employee", reports_to, "user_id") or "").strip()
+		if mgr_user:
+			return mgr_user
+
+	return None
+
+
+def _send_card(service_url: str, conversation_id: str, card: dict[str, Any], summary: str, settings) -> None:
+	send_bot_card_to_conversation(
+		service_url,
+		conversation_id,
+		card,
+		settings,
+		summary_text=summary,
+	)
+
+
+def _send_pending_approvals(resolved_email: str, service_url: str, conversation_id: str, settings) -> None:
+	pending_leaves = frappe.get_all(
+		"Leave Application",
+		filters={"leave_approver": resolved_email, "status": "Open", "docstatus": 0},
+		fields=["name", "employee_name", "leave_type", "from_date", "to_date", "total_leave_days"],
+		order_by="creation desc",
+		limit=10,
+	)
+	pending_expenses = frappe.get_all(
+		"Expense Claim",
+		filters={"expense_approver": resolved_email, "approval_status": "Draft", "docstatus": 0},
+		fields=["name", "employee_name", "total_claimed_amount"],
+		order_by="creation desc",
+		limit=10,
+	)
+	pending_regs: list[dict[str, Any]] = []
+	if frappe.db.exists("DocType", "Attendance Regularization"):
+		pending_regs = frappe.get_all(
+			"Attendance Regularization",
+			filters={"leave_approver": resolved_email, "docstatus": 0},
+			fields=["name", "employee_name", "from_date", "to_date"],
+			order_by="creation desc",
+			limit=10,
+		)
+
+	total_count = len(pending_leaves) + len(pending_expenses) + len(pending_regs)
+	if not total_count:
+		send_bot_text_reply(service_url, conversation_id, "You have no pending approvals.", settings)
+		return
+
+	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
+	facts = []
+	for row in pending_leaves:
+		facts.append(
+			{
+				"title": f"Leave • {row.employee_name}",
+				"value": f"{row.leave_type}: {format_date(row.from_date)} – {format_date(row.to_date)} ({flt(row.total_leave_days):g}d) • {row.name}",
+			}
+		)
+	for row in pending_expenses:
+		facts.append(
+			{
+				"title": f"Expense • {row.employee_name}",
+				"value": f"{flt(row.total_claimed_amount):,.2f} • {row.name}",
+			}
+		)
+	for row in pending_regs:
+		facts.append(
+			{
+				"title": f"Regularization • {row.employee_name}",
+				"value": f"{format_date(row.from_date)} – {format_date(row.to_date)} • {row.name}",
+			}
+		)
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{
+				"type": "TextBlock",
+				"text": f"Pending Approvals ({total_count})",
+				"weight": "Bolder",
+				"size": "Medium",
+			},
+			{"type": "FactSet", "facts": facts},
+		],
+		"actions": [
+			{
+				"type": "Action.OpenUrl",
+				"title": "Open Leave Approvals in ERPNext",
+				"url": f"{base_url}/app/leave-application?status=Open",
+			}
+		],
+	}
+	_send_card(service_url, conversation_id, card, f"Pending Approvals ({total_count})", settings)
+
+
+def _handle_leave_balance_query(
+	raw_text: str,
+	resolved_email: str,
+	first_name: str,
+	leave_type: str | None,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	if _mentions_self(raw_text.lower()):
+		target_emp, err = None, None
+	else:
+		target_emp, err = _find_target_employee(raw_text, resolved_email, leave_type=leave_type)
+
+	if err:
+		send_bot_text_reply(service_url, conversation_id, err, settings)
+		return
+
+	_send_leave_balance(
+		resolved_email=resolved_email,
+		first_name=first_name,
+		service_url=service_url,
+		conversation_id=conversation_id,
+		settings=settings,
+		target_employee=target_emp,
+		leave_type=leave_type,
+	)
+
+
+def _get_employee_leave_balances(
+	employee_id: str,
+	as_of_date: str,
+	leave_type: str | None = None,
+) -> list[dict[str, Any]]:
+	"""Return assigned leave types and balances for an employee as of ``as_of_date``."""
+	alloc_filters: dict[str, Any] = {
+		"employee": employee_id,
+		"docstatus": 1,
+		"from_date": ["<=", as_of_date],
+		"to_date": [">=", as_of_date],
+	}
+	if leave_type:
+		alloc_filters["leave_type"] = leave_type
+
+	allocations = frappe.get_all(
+		"Leave Allocation",
+		filters=alloc_filters,
+		fields=["leave_type", "total_leaves_allocated"],
+		order_by="leave_type asc",
+	)
+
+	from hrms.hr.doctype.leave_application.leave_application import (
+		get_leave_balance_on,
+		get_leave_details,
+	)
+
+	try:
+		details = get_leave_details(employee_id, as_of_date)
+		allocation_map = details.get("leave_allocation") or {}
+	except Exception:
+		allocation_map = {}
+
+	rows: list[dict[str, Any]] = []
+	if allocation_map:
+		for lt_name, info in allocation_map.items():
+			if leave_type and lt_name != leave_type:
+				continue
+			rows.append(
+				{
+					"leave_type": lt_name,
+					"allocated": flt(info.get("total_leaves")),
+					"taken": flt(info.get("leaves_taken")),
+					"remaining": flt(info.get("remaining_leaves")),
+				}
+			)
+	elif allocations:
+		seen_types: set[str] = set()
+		for alloc in allocations:
+			if alloc.leave_type in seen_types:
+				continue
+			seen_types.add(alloc.leave_type)
+			balance = flt(get_leave_balance_on(employee_id, alloc.leave_type, as_of_date))
+			allocated = flt(alloc.total_leaves_allocated)
+			rows.append(
+				{
+					"leave_type": alloc.leave_type,
+					"allocated": allocated,
+					"taken": max(allocated - balance, 0),
+					"remaining": balance,
+				}
+			)
+
+	return rows
+
+
+def _send_leave_balance(
+	resolved_email: str,
+	first_name: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	target_employee: dict[str, Any] | None = None,
+	leave_type: str | None = None,
+) -> None:
+	employee = target_employee or _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee record linked to your email.",
+			settings,
+		)
+		return
+
+	balances = _get_employee_leave_balances(employee["name"], nowdate(), leave_type=leave_type)
+	if not balances:
+		lt_label = f" for **{leave_type}**" if leave_type else ""
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"No active leave allocations{lt_label} found for **{employee['employee_name']}**.",
+			settings,
+		)
+		return
+
+	facts = [
+		{
+			"title": row["leave_type"],
+			"value": f"{row['remaining']:g} Days remaining (Allocated: {row['allocated']:g}, Used: {row['taken']:g})",
+		}
+		for row in balances
+	]
+	title = (
+		f"{leave_type} Balance • {employee['employee_name']}"
+		if leave_type
+		else f"Leave Balance • {employee['employee_name']}"
+	)
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{
+				"type": "TextBlock",
+				"text": title,
+				"weight": "Bolder",
+				"size": "Medium",
+				"wrap": True,
+			},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, title, settings)
+
+
+def _send_apply_leave_card(
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	default_from_date: str | None = None,
+	default_to_date: str | None = None,
+	default_leave_type: str | None = None,
+) -> None:
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee record linked to your email.",
+			settings,
+		)
+		return
+
+	from_dt = default_from_date or nowdate()
+	to_dt = default_to_date or from_dt
+	balances = _get_employee_leave_balances(employee["name"], from_dt)
+	if not balances:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"No active leave allocations are assigned to **{employee['employee_name']}**. Please contact HR.",
+			settings,
+		)
+		return
+
+	assigned_types = [row["leave_type"] for row in balances]
+	choices = [
+		{"title": f"{row['leave_type']} (Bal: {row['remaining']:g}d)", "value": row["leave_type"]}
+		for row in balances
+	]
+	selected_lt = default_leave_type if default_leave_type in assigned_types else choices[0]["value"]
+
+	table_rows: list[dict[str, Any]] = [
+		{
+			"type": "TableRow",
+			"style": "accent",
+			"cells": [
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Leave Type", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Alloc", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Used", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Bal", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+			],
+		}
+	]
+	for idx, row in enumerate(balances):
+		bal_color = "Good" if row["remaining"] > 0 else "Attention"
+		used_color = "Warning" if row["taken"] > 0 else "Default"
+		table_rows.append(
+			{
+				"type": "TableRow",
+				"style": "emphasis" if idx % 2 == 1 else "default",
+				"cells": [
+					{"type": "TableCell", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": row["leave_type"], "size": "Small", "weight": "Bolder", "wrap": True}]},
+					{"type": "TableCell", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['allocated']:g}", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+					{"type": "TableCell", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['taken']:g}", "size": "Small", "color": used_color, "isSubtle": row["taken"] <= 0, "horizontalAlignment": "Right"}]},
+					{"type": "TableCell", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['remaining']:g}", "weight": "Bolder", "size": "Small", "color": bal_color, "horizontalAlignment": "Right"}]},
+				],
+			}
+		)
+
+	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
+	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.5",
+		"body": [
+			{
+				"type": "Container",
+				"style": "accent",
+				"bleed": True,
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": "Apply for Leave",
+						"weight": "Bolder",
+						"size": "Large",
+						"color": "Accent",
+					},
+					{
+						"type": "TextBlock",
+						"text": subtitle_text,
+						"isSubtle": True,
+						"spacing": "None",
+						"size": "Small",
+						"wrap": True,
+					},
+				],
+			},
+			{
+				"type": "Table",
+				"spacing": "Medium",
+				"firstRowAsHeader": True,
+				"showGridLines": True,
+				"gridStyle": "accent",
+				"columns": [
+					{"width": 3},
+					{"width": 1},
+					{"width": 1},
+					{"width": 1},
+				],
+				"rows": table_rows,
+			},
+			{
+				"type": "Container",
+				"spacing": "Medium",
+				"separator": True,
+				"items": [
+					{
+						"type": "Input.ChoiceSet",
+						"id": "leave_type",
+						"label": "Leave Type",
+						"style": "compact",
+						"value": selected_lt,
+						"choices": choices,
+					},
+					{
+						"type": "Input.Date",
+						"id": "from_date",
+						"label": "From Date",
+						"value": from_dt,
+					},
+					{
+						"type": "Input.Date",
+						"id": "to_date",
+						"label": "To Date",
+						"value": to_dt,
+					},
+					{
+						"type": "Input.Text",
+						"id": "reason",
+						"label": "Reason",
+						"isMultiline": True,
+						"placeholder": "Enter reason for leave",
+					},
+				],
+			},
+		],
+		"actions": [
+			{
+				"type": "Action.Submit",
+				"title": "Submit Leave Request",
+				"style": "positive",
+				"data": {"action": "submit_leave_request"},
+			}
+		],
+	}
+	_send_card(service_url, conversation_id, card, "Apply for Leave", settings)
+
+
+def _get_subordinate_employee_ids(root_employee_ids: list[str]) -> list[str]:
+	"""Return all active Employee IDs in the reports_to hierarchy under root_employee_ids (inclusive)."""
+	visited: set[str] = set()
+	queue: list[str] = [emp_id for emp_id in root_employee_ids if emp_id]
+	while queue:
+		current = queue.pop(0)
+		if current in visited:
+			continue
+		visited.add(current)
+		direct_reports = frappe.get_all(
+			"Employee",
+			filters={"status": "Active", "reports_to": current},
+			pluck="name",
+		)
+		for child in direct_reports:
+			if child not in visited:
+				queue.append(child)
+	return list(visited)
+
+
+def _get_authorized_employee_ids(resolved_email: str) -> list[str] | None:
+	"""Return authorized Employee IDs via reports_to hierarchy, or None for full access.
+
+	If the user has no User Permission for 'User' or 'Employee', they are treated as
+	an administrator with visibility across all active employees.
+	"""
+	if resolved_email == "Administrator":
+		return None
+
+	user_perms = frappe.get_all(
+		"User Permission",
+		filters={"user": resolved_email, "allow": ["in", ["Employee", "User"]]},
+		fields=["allow", "for_value"],
+	)
+	if not user_perms:
+		return None
+
+	root_ids: list[str] = []
+	emp = _get_employee_for_user(resolved_email)
+	if emp:
+		root_ids.append(emp["name"])
+
+	for perm in user_perms:
+		if perm.allow == "Employee" and perm.for_value:
+			root_ids.append(perm.for_value)
+		elif perm.allow == "User" and perm.for_value:
+			mapped_emp = frappe.db.get_value(
+				"Employee", {"user_id": perm.for_value, "status": "Active"}, "name"
+			)
+			if mapped_emp:
+				root_ids.append(mapped_emp)
+
+	if not root_ids:
+		return []
+
+	return _get_subordinate_employee_ids(root_ids)
+
+
+def _send_who_is_on_leave(
+	resolved_email: str,
+	target_date: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	date_label = format_date(target_date)
+
+	if authorized_ids is not None and not authorized_ids:
+		send_bot_text_reply(service_url, conversation_id, f"No one in your team is on leave on {date_label}.", settings)
+		return
+
+	filters: dict[str, Any] = {
+		"status": "Approved",
+		"docstatus": 1,
+		"from_date": ["<=", target_date],
+		"to_date": [">=", target_date],
+	}
+	if authorized_ids is not None:
+		filters["employee"] = ["in", authorized_ids]
+
+	leaves = frappe.get_all(
+		"Leave Application",
+		filters=filters,
+		fields=["employee_name", "leave_type"],
+		order_by="employee_name asc",
+		limit=50,
+	)
+	if not leaves:
+		send_bot_text_reply(service_url, conversation_id, f"No one in your team is on leave on {date_label}.", settings)
+		return
+
+	lines = "\n".join(f"• {row.employee_name} ({row.leave_type})" for row in leaves)
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		f"**On Leave ({date_label}):**\n{lines}",
+		settings,
+	)
+
+
+def _send_team_availability(
+	resolved_email: str,
+	target_date: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	include_names: bool = False,
+) -> None:
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	date_label = format_date(target_date)
+
+	emp_filters: dict[str, Any] = {"status": "Active"}
+	leave_filters: dict[str, Any] = {
+		"status": "Approved",
+		"docstatus": 1,
+		"from_date": ["<=", target_date],
+		"to_date": [">=", target_date],
+	}
+	if authorized_ids is not None:
+		if not authorized_ids:
+			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+			return
+		emp_filters["name"] = ["in", authorized_ids]
+		leave_filters["employee"] = ["in", authorized_ids]
+
+	all_team = frappe.get_all("Employee", filters=emp_filters, fields=["name", "employee_name"], order_by="employee_name asc")
+	on_leave_rows = frappe.get_all("Leave Application", filters=leave_filters, fields=["employee", "employee_name"])
+	on_leave_ids = {r.employee for r in on_leave_rows}
+
+	total = len(all_team)
+	on_leave = len(on_leave_ids)
+	available_members = [e for e in all_team if e["name"] not in on_leave_ids]
+	available = len(available_members)
+
+	body: list[dict[str, Any]] = [
+		{
+			"type": "TextBlock",
+			"text": f"Team Availability ({date_label})",
+			"weight": "Bolder",
+			"size": "Medium",
+		},
+		{
+			"type": "FactSet",
+			"facts": [
+				{"title": "Total Team Members", "value": str(total)},
+				{"title": "Available", "value": str(available)},
+				{"title": "On Leave", "value": str(on_leave)},
+			],
+		},
+	]
+	if include_names and available_members:
+		names_preview = ", ".join(m["employee_name"] for m in available_members[:25])
+		if len(available_members) > 25:
+			names_preview += f" (+{len(available_members) - 25} more)"
+		body.append(
+			{
+				"type": "TextBlock",
+				"text": f"**Available:** {names_preview}",
+				"wrap": True,
+				"spacing": "Medium",
+			}
+		)
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": body,
+	}
+	_send_card(service_url, conversation_id, card, f"Team Availability ({date_label})", settings)
+
+
+def _handle_attendance_query(
+	raw_text: str,
+	resolved_email: str,
+	target_date: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	cleaned = raw_text.lower()
+	date_label = format_date(target_date)
+
+	target_emp = None
+	if not _mentions_self(cleaned) and not any(w in cleaned for w in ("who", "team", "all", "summary", "everyone")):
+		target_emp, err = _find_target_employee(raw_text, resolved_email)
+		if err:
+			send_bot_text_reply(service_url, conversation_id, err, settings)
+			return
+	elif _mentions_self(cleaned):
+		target_emp = _get_employee_for_user(resolved_email)
+
+	if target_emp:
+		att = frappe.db.get_value(
+			"Attendance",
+			{"employee": target_emp["name"], "attendance_date": target_date, "docstatus": 1},
+			["status", "in_time", "out_time", "working_hours"],
+			as_dict=True,
+		)
+		if not att:
+			send_bot_text_reply(
+				service_url,
+				conversation_id,
+				f"No submitted attendance record found for **{target_emp['employee_name']}** on {date_label}.",
+				settings,
+			)
+			return
+		hours = f" ({flt(att.working_hours):g} hrs)" if att.get("working_hours") else ""
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"**{target_emp['employee_name']}** on {date_label}: **{att.status}**{hours}",
+			settings,
+		)
+		return
+
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	att_filters: dict[str, Any] = {"attendance_date": target_date, "docstatus": 1}
+	if authorized_ids is not None:
+		if not authorized_ids:
+			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+			return
+		att_filters["employee"] = ["in", authorized_ids]
+
+	records = frappe.get_all(
+		"Attendance",
+		filters=att_filters,
+		fields=["employee_name", "status"],
+		order_by="employee_name asc",
+		limit=100,
+	)
+	if not records:
+		send_bot_text_reply(service_url, conversation_id, f"No submitted attendance records found for {date_label}.", settings)
+		return
+
+	present_list = [r.employee_name for r in records if r.status == "Present"]
+	wfh_list = [r.employee_name for r in records if r.status == "Work From Home"]
+	absent_list = [r.employee_name for r in records if r.status in ("Absent", "On Leave")]
+
+	if "who" in cleaned and "present" in cleaned:
+		names = "\n".join(f"• {name}" for name in present_list[:30]) or "No one marked Present yet."
+		send_bot_text_reply(service_url, conversation_id, f"**Present ({date_label} — {len(present_list)}):**\n{names}", settings)
+		return
+
+	facts = [
+		{"title": "Present", "value": str(len(present_list))},
+		{"title": "Work From Home", "value": str(len(wfh_list))},
+		{"title": "Absent / On Leave", "value": str(len(absent_list))},
+	]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": f"Attendance Summary ({date_label})", "weight": "Bolder", "size": "Medium"},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, f"Attendance Summary ({date_label})", settings)
+
+
+def _handle_leave_status_query(
+	raw_text: str,
+	resolved_email: str,
+	target_date: str | None,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	cleaned = raw_text.lower()
+	target_emp = None
+	if _mentions_self(cleaned):
+		target_emp = _get_employee_for_user(resolved_email)
+	else:
+		target_emp, err = _find_target_employee(raw_text, resolved_email)
+		if err:
+			send_bot_text_reply(service_url, conversation_id, err, settings)
+			return
+		if not target_emp:
+			target_emp = _get_employee_for_user(resolved_email)
+
+	if not target_emp:
+		send_bot_text_reply(service_url, conversation_id, "Could not find an active Employee record.", settings)
+		return
+
+	filters: dict[str, Any] = {"employee": target_emp["name"], "docstatus": ["<", 2]}
+	if target_date:
+		filters["from_date"] = ["<=", target_date]
+		filters["to_date"] = [">=", target_date]
+
+	apps = frappe.get_all(
+		"Leave Application",
+		filters=filters,
+		fields=["name", "leave_type", "from_date", "to_date", "total_leave_days", "status"],
+		order_by="from_date desc",
+		limit=8,
+	)
+	if not apps:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"No leave applications found for **{target_emp['employee_name']}**.",
+			settings,
+		)
+		return
+
+	facts = [
+		{
+			"title": f"{a.leave_type} ({a.status})",
+			"value": f"{format_date(a.from_date)} – {format_date(a.to_date)} ({flt(a.total_leave_days):g}d) • {a.name}",
+		}
+		for a in apps
+	]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": f"Leave Requests • {target_emp['employee_name']}", "weight": "Bolder", "size": "Medium"},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, f"Leave Requests for {target_emp['employee_name']}", settings)
+
+
+def _send_team_roster(resolved_email: str, service_url: str, conversation_id: str, settings) -> None:
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	caller = _get_employee_for_user(resolved_email)
+
+	emp_filters: dict[str, Any] = {"status": "Active"}
+	if authorized_ids is not None:
+		reportee_ids = [eid for eid in authorized_ids if not caller or eid != caller["name"]]
+		if not reportee_ids:
+			send_bot_text_reply(service_url, conversation_id, "No active employees currently report to you.", settings)
+			return
+		emp_filters["name"] = ["in", reportee_ids]
+
+	members = frappe.get_all(
+		"Employee",
+		filters=emp_filters,
+		fields=["name", "employee_name", "designation", "department"],
+		order_by="employee_name asc",
+		limit=30,
+	)
+	if not members:
+		send_bot_text_reply(service_url, conversation_id, "No active employees found.", settings)
+		return
+
+	lines = "\n".join(
+		f"• **{m.employee_name}** ({m.designation or m.department or m.name})"
+		for m in members
+	)
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		f"**Team Members ({len(members)}):**\n{lines}",
+		settings,
+	)
+
+
+def _handle_employee_info_query(
+	raw_text: str,
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	if _mentions_self(raw_text.lower()):
+		target_emp = _get_employee_for_user(resolved_email)
+	else:
+		target_emp, err = _find_target_employee(raw_text, resolved_email)
+		if err:
+			send_bot_text_reply(service_url, conversation_id, err, settings)
+			return
+		if not target_emp:
+			target_emp = _get_employee_for_user(resolved_email)
+
+	if not target_emp:
+		send_bot_text_reply(service_url, conversation_id, "Could not find the requested employee.", settings)
+		return
+
+	_send_employee_profile_card(target_emp, service_url, conversation_id, settings)
+
+
+def _send_employee_profile_card(emp: dict[str, Any], service_url: str, conversation_id: str, settings) -> None:
+	mgr_name = "-"
+	if emp.get("reports_to"):
+		mgr_name = frappe.db.get_value("Employee", emp["reports_to"], "employee_name") or emp["reports_to"]
+
+	facts = [
+		{"title": "Employee ID", "value": emp["name"]},
+		{"title": "Department", "value": emp.get("department") or "-"},
+		{"title": "Designation", "value": emp.get("designation") or "-"},
+		{"title": "Email", "value": emp.get("user_id") or emp.get("company_email") or "-"},
+		{"title": "Phone", "value": emp.get("cell_number") or "-"},
+		{"title": "Reporting Manager", "value": mgr_name},
+	]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": emp["employee_name"], "weight": "Bolder", "size": "Medium"},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, emp["employee_name"], settings)
+
+
+def _send_upcoming_holidays(resolved_email: str, service_url: str, conversation_id: str, settings) -> None:
+	emp = _get_employee_for_user(resolved_email)
+	holiday_list = (emp or {}).get("holiday_list")
+	if not holiday_list:
+		company = (emp or {}).get("company") or frappe.defaults.get_global_default("company")
+		if company:
+			holiday_list = frappe.db.get_value("Company", company, "default_holiday_list")
+
+	if not holiday_list:
+		send_bot_text_reply(service_url, conversation_id, "No Holiday List is configured.", settings)
+		return
+
+	today = nowdate()
+	holidays = frappe.get_all(
+		"Holiday",
+		filters={"parent": holiday_list, "holiday_date": [">=", today], "weekly_off": 0},
+		fields=["holiday_date", "description"],
+		order_by="holiday_date asc",
+		limit=8,
+	)
+	if not holidays:
+		send_bot_text_reply(service_url, conversation_id, f"No upcoming holidays found in **{holiday_list}**.", settings)
+		return
+
+	facts = [
+		{"title": format_date(h.holiday_date), "value": strip_html_tags(h.description or "Holiday").strip() or "Holiday"}
+		for h in holidays
+	]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": f"Upcoming Holidays ({holiday_list})", "weight": "Bolder", "size": "Medium"},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, "Upcoming Holidays", settings)
+
+
+def _send_upcoming_birthdays(resolved_email: str, service_url: str, conversation_id: str, settings) -> None:
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	emp_filters: dict[str, Any] = {"status": "Active", "date_of_birth": ["is", "set"]}
+	if authorized_ids is not None:
+		if not authorized_ids:
+			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+			return
+		emp_filters["name"] = ["in", authorized_ids]
+
+	members = frappe.get_all(
+		"Employee",
+		filters=emp_filters,
+		fields=["employee_name", "date_of_birth", "department"],
+	)
+	today = nowdate()
+	today_md = today[5:]
+	end_md = add_days(today, 30)[5:]
+
+	upcoming = []
+	for m in members:
+		dob = str(m.date_of_birth)
+		dob_md = dob[5:]
+		in_window = (
+			today_md <= dob_md <= end_md
+			if today_md <= end_md
+			else (dob_md >= today_md or dob_md <= end_md)
+		)
+		if in_window:
+			upcoming.append((dob_md, m))
+
+	if not upcoming:
+		send_bot_text_reply(service_url, conversation_id, "No upcoming birthdays in the next 30 days.", settings)
+		return
+
+	upcoming.sort(key=lambda item: item[0])
+	lines = "\n".join(
+		f"• **{m.employee_name}** — {format_date(m.date_of_birth)[:6]} ({m.department or '-'})"
+		for _, m in upcoming[:20]
+	)
+	send_bot_text_reply(service_url, conversation_id, f"**Upcoming Birthdays (Next 30 Days):**\n{lines}", settings)
+
+
+def send_daily_management_summary() -> None:
+	"""Send a 9 AM daily team overview Adaptive Card to each manager."""
+	try:
+		settings = frappe.get_single("Teams Integration Settings")
+	except Exception:
+		return
+
+	if not cint(settings.enabled) or settings.integration_mode != "Direct Microsoft Teams Bot":
+		return
+
+	from teams_integration.integrations.teams_bot import send_bot_adaptive_card
+
+	today = nowdate()
+	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
+
+	manager_ids = frappe.get_all(
+		"Employee",
+		filters={"status": "Active", "reports_to": ["is", "set"]},
+		distinct=True,
+		pluck="reports_to",
+	)
+	for mgr_emp_id in manager_ids:
+		mgr = frappe.db.get_value(
+			"Employee",
+			mgr_emp_id,
+			["user_id", "first_name", "employee_name"],
+			as_dict=True,
+		)
+		if not mgr or not mgr.get("user_id"):
+			continue
+
+		mgr_email = mgr["user_id"].strip().lower()
+		first_name = (mgr.get("first_name") or mgr.get("employee_name") or "there").split()[0]
+
+		subordinate_ids = [
+			emp_id for emp_id in _get_subordinate_employee_ids([mgr_emp_id]) if emp_id != mgr_emp_id
+		]
+		team_members = (
+			frappe.get_all(
+				"Employee",
+				filters={"name": ["in", subordinate_ids], "status": "Active"},
+				fields=["name", "date_of_birth"],
+			)
+			if subordinate_ids
+			else []
+		)
+		team_ids = [m["name"] for m in team_members]
+		total_employees = len(team_ids)
+		if not total_employees:
+			continue
+
+		present = frappe.db.count(
+			"Attendance",
+			{"employee": ["in", team_ids], "attendance_date": today, "status": "Present", "docstatus": 1},
+		)
+		on_leave = frappe.db.count(
+			"Leave Application",
+			{
+				"employee": ["in", team_ids],
+				"status": "Approved",
+				"docstatus": 1,
+				"from_date": ["<=", today],
+				"to_date": [">=", today],
+			},
+		)
+		attendance_pending = max(total_employees - cint(present) - cint(on_leave), 0)
+		pending_approvals = frappe.db.count(
+			"Leave Application",
+			{"leave_approver": mgr_email, "status": "Open", "docstatus": 0},
+		)
+
+		upcoming_birthdays = 0
+		today_md = today[5:]
+		week_md = add_days(today, 7)[5:]
+		for m in team_members:
+			dob = m.get("date_of_birth")
+			if dob:
+				dob_md = str(dob)[5:]
+				if today_md <= dob_md <= week_md:
+					upcoming_birthdays += 1
+
+		card = {
+			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+			"type": "AdaptiveCard",
+			"version": "1.4",
+			"body": [
+				{
+					"type": "TextBlock",
+					"text": f"Good morning, {first_name}!",
+					"weight": "Bolder",
+					"size": "Medium",
+				},
+				{
+					"type": "TextBlock",
+					"text": "Here's your team overview for today.",
+					"isSubtle": True,
+					"spacing": "Small",
+				},
+				{
+					"type": "FactSet",
+					"facts": [
+						{"title": "Total Employees", "value": str(total_employees)},
+						{"title": "Present", "value": str(present)},
+						{"title": "On Leave", "value": str(on_leave)},
+						{"title": "Attendance Pending", "value": str(attendance_pending)},
+						{"title": "Pending Approvals", "value": str(pending_approvals)},
+						{"title": "Upcoming Birthdays", "value": str(upcoming_birthdays)},
+					],
+				},
+			],
+			"actions": [
+				{
+					"type": "Action.OpenUrl",
+					"title": "Review Approvals",
+					"url": f"{base_url}/app/leave-application?status=Open",
+				},
+				{
+					"type": "Action.OpenUrl",
+					"title": "View Team",
+					"url": f"{base_url}/app/employee",
+				},
+			],
+		}
+		try:
+			send_bot_adaptive_card(
+				mgr_email,
+				card,
+				settings,
+				summary_text=f"Good morning, {first_name}! Here's your team overview for today.",
+			)
+		except Exception:
+			frappe.log_error(
+				title=f"Teams Daily Summary Error ({mgr_email})",
+				message=frappe.get_traceback(),
+			)

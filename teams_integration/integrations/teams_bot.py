@@ -349,13 +349,25 @@ def send_bot_text_reply(service_url: str, conversation_id: str, text: str, setti
 
 	normalized_url = service_url.rstrip("/") + "/"
 	token = get_bot_access_token(settings)
-	resp = requests.post(
-		f"{normalized_url}v3/conversations/{quote(conversation_id, safe='')}/activities",
-		headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-		json={"type": "message", "text": text},
-		timeout=cint(settings.request_timeout_seconds) or 15,
-	)
-	if not (200 <= resp.status_code < 300):
+	url = f"{normalized_url}v3/conversations/{quote(conversation_id, safe='')}/activities"
+	headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+	timeout = cint(settings.request_timeout_seconds) or 15
+
+	resp = None
+	for attempt in range(2):
+		try:
+			resp = requests.post(url, headers=headers, json={"type": "message", "text": text}, timeout=timeout)
+			break
+		except requests.exceptions.RequestException as exc:
+			if attempt == 0:
+				continue
+			frappe.log_error(
+				title="Teams Bot Text Reply Warning",
+				message=f"Conversation {conversation_id}: {exc}",
+			)
+			return
+
+	if resp is not None and not (200 <= resp.status_code < 300):
 		frappe.log_error(
 			title="Teams Bot Text Reply Warning",
 			message=f"Conversation {conversation_id}: HTTP {resp.status_code} - {resp.text[:500]}",
@@ -567,14 +579,56 @@ def _build_approval_card_actions(
 	]
 
 
-def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, Any] | None = None) -> dict[str, Any]:
-	"""Build an Adaptive Card v1.4 for Leave Approval with Approve and inline Reject Reason."""
-	leave_name = payload["leave_application"]
+def _get_leave_team_impact(payload: dict[str, Any]) -> tuple[str, str]:
+	"""Compute designation/department subtitle and Team Impact summary for a Leave Application."""
+	employee_id = payload.get("employee")
 	dept = payload.get("department") or "-"
+	designation = payload.get("designation") or ""
+	if employee_id and not designation:
+		emp_info = frappe.db.get_value("Employee", employee_id, ["designation", "department"], as_dict=True)
+		if emp_info:
+			designation = emp_info.get("designation") or ""
+			dept = emp_info.get("department") or dept
+
+	role_line = f"{designation} | {dept}" if designation else dept
+
+	impact_text = "No other team members on leave."
+	from_dt = payload.get("from_date")
+	to_dt = payload.get("to_date")
+	if dept and dept != "-" and from_dt and to_dt:
+		total_team = frappe.db.count("Employee", {"department": dept, "status": "Active"}) or 0
+		overlapping = frappe.db.count(
+			"Leave Application",
+			{
+				"department": dept,
+				"name": ["!=", payload.get("leave_application")],
+				"status": ["in", ["Approved", "Open"]],
+				"docstatus": ["<", 2],
+				"from_date": ["<=", to_dt],
+				"to_date": [">=", from_dt],
+			},
+		) or 0
+		if total_team > 0:
+			expected_avail = max(round(((total_team - overlapping - 1) / total_team) * 100), 0)
+			impact_text = f"{overlapping} other team member(s) on leave • Expected availability: {expected_avail}%"
+		elif overlapping:
+			impact_text = f"{overlapping} other team member(s) on leave."
+
+	return role_line, impact_text
+
+
+def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, Any] | None = None) -> dict[str, Any]:
+	"""Build an Adaptive Card v1.4 for Leave Approval with Approve, Reject Reason, and Team Impact."""
+	leave_name = payload["leave_application"]
+	role_line, impact_text = _get_leave_team_impact(payload)
+	approver_name = payload.get("leave_approver_name") or payload.get("leave_approver") or "-"
 	facts = [
 		{"title": "Employee:", "value": f"{payload['employee_name']} ({payload['employee']})"},
 		{"title": "Leave Type:", "value": payload["leave_type"]},
+		{"title": "Duration:", "value": f"{payload['from_date_formatted']} – {payload['to_date_formatted']}"},
 		{"title": "Reason:", "value": payload["reason"]},
+		{"title": "Reporting Manager:", "value": approver_name},
+		{"title": "Team Impact:", "value": impact_text},
 	]
 	approve_data = {**(decision or {}), "action": "Approve"} if decision else {"action": "Approve", "leave_application": leave_name}
 	reject_data = {**(decision or {}), "action": "Reject"} if decision else {"action": "Reject", "leave_application": leave_name}
@@ -585,15 +639,15 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		open_url=payload["leave_application_url"],
 	)
 	return _build_adaptive_card(
-		title="New Leave Approval Request",
-		subtitle=f"{leave_name} • {dept}",
+		title="Leave Approval Request",
+		subtitle=f"{payload['employee_name']} • {role_line}",
 		color="Accent",
 		header_style="accent",
 		badge_text=f"{payload['total_leave_days']} Days",
 		kpi_items=[
 			("From Date", payload["from_date_formatted"]),
 			("To Date", payload["to_date_formatted"]),
-			("Leave Balance", str(payload.get("leave_balance", 0))),
+			("Available Balance", str(payload.get("leave_balance", 0))),
 		],
 		facts=facts,
 		actions=actions,
@@ -1258,14 +1312,51 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				doctype="Leave Application",
 			)
 
-	activity_type = (activity.get("type") or "").lower()
-	if activity_type == "message" and text:
-		if resolved_email:
+	if isinstance(value, dict) and value.get("action") in ("quick_query", "submit_leave_request"):
+		if not resolved_email:
 			send_bot_text_reply(
 				service_url,
 				conversation_id,
-				f"Connected to ERPNext Leave Bot as {resolved_email}. You will receive ERPNext approval cards here.",
+				"Could not identify your email. Reply with: link your.email@company.com",
 				settings,
+			)
+			return {"ok": True}
+		from teams_integration.integrations.teams_assistant import (
+			handle_quick_query,
+			handle_submit_leave_request,
+		)
+
+		if value.get("action") == "quick_query":
+			handle_quick_query(
+				query=value.get("query") or "",
+				resolved_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+				sender=sender,
+			)
+		else:
+			handle_submit_leave_request(
+				value=value,
+				resolved_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+			)
+		return {"ok": True}
+
+	activity_type = (activity.get("type") or "").lower()
+	if activity_type == "message" and text:
+		if resolved_email:
+			from teams_integration.integrations.teams_assistant import handle_text_message
+
+			handle_text_message(
+				text=text,
+				resolved_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+				sender=sender,
 			)
 		else:
 			send_bot_text_reply(
@@ -1276,14 +1367,92 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 			)
 	elif activity_type in ("installationupdate", "conversationupdate") and activity.get("action") != "remove":
 		if resolved_email and conversation_id and service_url:
-			send_bot_text_reply(
-				service_url,
-				conversation_id,
-				f"ERPNext Leave Bot is ready for {resolved_email}.",
-				settings,
-			)
+			cache_key = f"teams_welcome_sent:{conversation_id}"
+			if not frappe.cache().get_value(cache_key):
+				frappe.cache().set_value(cache_key, 1, expires_in_sec=60)
+				first_name = _get_user_first_name(resolved_email, sender)
+				bot_name = ((activity.get("recipient") or {}).get("name") or "").strip() or "TeamKlick"
+				welcome_card = _build_welcome_card(first_name, bot_name=bot_name)
+				send_bot_card_to_conversation(
+					service_url,
+					conversation_id,
+					welcome_card,
+					settings,
+					summary_text=f"Hi {first_name}, welcome to {bot_name}!",
+				)
 
 	return {"ok": True}
+
+
+def _get_user_first_name(resolved_email: str, sender: dict[str, Any] | None = None) -> str:
+	"""Return the user's first name from Frappe User or Teams sender payload."""
+	if resolved_email:
+		first_name = frappe.db.get_value("User", resolved_email, "first_name")
+		if first_name:
+			return first_name.strip()
+		full_name = frappe.db.get_value("User", resolved_email, "full_name")
+		if full_name:
+			return full_name.strip().split()[0]
+	sender_name = ((sender or {}).get("name") or "").strip()
+	if sender_name:
+		return sender_name.split()[0]
+	return "there"
+
+
+def _build_welcome_card(first_name: str, bot_name: str = "TeamKlick") -> dict[str, Any]:
+	"""Build the personalized welcome Adaptive Card."""
+	return {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{
+				"type": "TextBlock",
+				"text": f"Hi {first_name}, welcome to {bot_name}!",
+				"weight": "Bolder",
+				"size": "Medium",
+				"wrap": True,
+			},
+			{
+				"type": "TextBlock",
+				"text": (
+					"Your workplace assistant is ready. You can now manage your leave requests, "
+					"approvals and team availability directly from Microsoft Teams."
+				),
+				"wrap": True,
+				"spacing": "Small",
+			},
+			{
+				"type": "TextBlock",
+				"text": "Here's what I can help you with.",
+				"weight": "Bolder",
+				"wrap": True,
+				"spacing": "Medium",
+			},
+		],
+		"actions": [
+			{
+				"type": "Action.Submit",
+				"title": "Pending Approvals",
+				"data": {"action": "quick_query", "query": "pending_approvals"},
+			},
+			{
+				"type": "Action.Submit",
+				"title": "My Leave Balance",
+				"data": {"action": "quick_query", "query": "leave_balance"},
+			},
+			{
+				"type": "Action.Submit",
+				"title": "Apply Leave",
+				"data": {"action": "quick_query", "query": "apply_leave"},
+			},
+			{
+				"type": "Action.Submit",
+				"title": "Team Availability",
+				"data": {"action": "quick_query", "query": "team_availability"},
+			},
+		],
+	}
 
 
 def _resolve_sender_email(sender: dict[str, Any], settings) -> str:

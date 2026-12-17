@@ -33,4 +33,15 @@ doc_events = {
 		"on_update": "teams_integration.integrations.teams_notification.on_attendance_regularization_update",
 		"on_submit": "teams_integration.integrations.teams_notification.on_attendance_regularization_submit",
 	},
+	"Interview": {
+		"after_insert": "teams_integration.integrations.interview_calendar.on_interview_after_insert",
+	},
+}
+
+scheduler_events = {
+	"cron": {
+		"0 9 * * *": [
+			"teams_integration.integrations.teams_assistant.send_daily_management_summary",
+		],
+	},
 }
