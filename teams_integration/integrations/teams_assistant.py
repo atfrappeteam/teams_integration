@@ -265,49 +265,15 @@ def handle_text_message(
 
 
 def _send_help_reply(first_name: str, service_url: str, conversation_id: str, settings) -> None:
-	card = {
-		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-		"type": "AdaptiveCard",
-		"version": "1.4",
-		"body": [
-			{
-				"type": "TextBlock",
-				"text": f"Hi {first_name}, I couldn't find an answer for that.",
-				"weight": "Bolder",
-				"wrap": True,
-			},
-			{
-				"type": "TextBlock",
-				"text": "You can use one of the quick actions below or ask about leave balance, leave requests, approvals, attendance, team availability, or holidays.",
-				"isSubtle": True,
-				"wrap": True,
-				"spacing": "Small",
-			},
-		],
-		"actions": [
-			{
-				"type": "Action.Submit",
-				"title": "Pending Approvals",
-				"data": {"action": "quick_query", "query": "pending_approvals"},
-			},
-			{
-				"type": "Action.Submit",
-				"title": "My Leave Balance",
-				"data": {"action": "quick_query", "query": "leave_balance"},
-			},
-			{
-				"type": "Action.Submit",
-				"title": "Apply Leave",
-				"data": {"action": "quick_query", "query": "apply_leave"},
-			},
-			{
-				"type": "Action.Submit",
-				"title": "Team Availability",
-				"data": {"action": "quick_query", "query": "team_availability"},
-			},
-		],
-	}
-	_send_card(service_url, conversation_id, card, "How can I help?", settings)
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		(
+			f"Hi {first_name}, I couldn't find an answer for that. "
+			"You can ask about leave balance, leave requests, approvals, attendance, team availability, holidays, or birthdays."
+		),
+		settings,
+	)
 
 
 def _mentions_self(cleaned_text: str) -> bool:
@@ -1692,20 +1658,21 @@ def _send_birthdays_query(
 	conversation_id: str,
 	settings,
 ) -> None:
-	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	cleaned = raw_text.lower()
 	emp_filters: dict[str, Any] = {"status": "Active", "date_of_birth": ["is", "set"]}
-	if authorized_ids is not None:
-		if not authorized_ids:
-			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
-			return
-		emp_filters["name"] = ["in", authorized_ids]
+	if "team" in cleaned:
+		authorized_ids = _get_authorized_employee_ids(resolved_email)
+		if authorized_ids is not None:
+			if not authorized_ids:
+				send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+				return
+			emp_filters["name"] = ["in", authorized_ids]
 
 	members = frappe.get_all(
 		"Employee",
 		filters=emp_filters,
 		fields=["employee_name", "date_of_birth", "department"],
 	)
-	cleaned = raw_text.lower()
 	today = nowdate()
 	is_past = any(w in cleaned for w in ("previous", "last", "past", "earlier"))
 	month_info = _parse_target_month(raw_text)
