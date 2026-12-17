@@ -208,15 +208,36 @@ def render_print_format(doctype: str, name: str, print_format: str | None = None
 	set_link_titles(doc)
 
 	format_doc = get_print_format_doc(print_format, meta=doc.meta)
+	if format_doc and isinstance(getattr(format_doc, "format_data", None), str):
+		import json
+
+		try:
+			parsed = json.loads(format_doc.format_data)
+			if isinstance(parsed, list):
+				cleaned = [df for df in parsed if isinstance(df, dict)]
+				format_doc.format_data = json.dumps(cleaned) if cleaned else None
+			else:
+				format_doc.format_data = None
+		except Exception:
+			format_doc.format_data = None
 
 	with _rendering_without_permission():
-		html = get_rendered_template(
-			doc=doc,
-			print_format=format_doc,
-			meta=doc.meta,
-			letterhead=letterhead,
-			trigger_print=False,
-		)
+		try:
+			html = get_rendered_template(
+				doc=doc,
+				print_format=format_doc,
+				meta=doc.meta,
+				letterhead=letterhead,
+				trigger_print=False,
+			)
+		except AttributeError:
+			html = frappe.get_print(
+				doctype,
+				name,
+				print_format,
+				as_pdf=False,
+				letterhead=letterhead,
+			)
 		style = get_print_style(print_format=format_doc)
 
 	return {

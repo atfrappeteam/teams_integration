@@ -1342,6 +1342,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				service_url=service_url,
 				conversation_id=conversation_id,
 				settings=settings,
+				reply_to_id=(activity.get("replyToId") or "").strip() or None,
 			)
 		return {"ok": True}
 

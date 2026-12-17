@@ -766,6 +766,56 @@ def notify_creator_of_decision(doc, *, action: str, action_by: str, status: str 
 		slug = frappe.scrub(doctype).replace("_", "-")
 		doc_url = f"{base_url}/app/{slug}/{frappe.utils.quote(name)}"
 		actor_name = get_fullname(action_by) if action_by else action_by
+		facts = [
+			{"title": "Document:", "value": f"{doctype} / {name}"},
+			{"title": "Status:", "value": str(status_label)},
+			{"title": "Action By:", "value": actor_name or "-"},
+		]
+		if getattr(doc, "employee_name", None) or getattr(doc, "employee", None):
+			emp_label = (
+				f"{doc.employee_name} ({doc.employee})"
+				if getattr(doc, "employee_name", None) and getattr(doc, "employee", None)
+				else (getattr(doc, "employee_name", None) or getattr(doc, "employee", None))
+			)
+			facts.append({"title": "Employee:", "value": emp_label})
+
+		if doctype == "Leave Application":
+			if getattr(doc, "leave_type", None):
+				facts.append({"title": "Leave Type:", "value": doc.leave_type})
+			if getattr(doc, "from_date", None):
+				facts.append({"title": "From Date:", "value": frappe.utils.format_date(doc.from_date)})
+			if getattr(doc, "to_date", None):
+				facts.append({"title": "To Date:", "value": frappe.utils.format_date(doc.to_date)})
+			if getattr(doc, "total_leave_days", None) is not None:
+				facts.append({"title": "Total Days:", "value": f"{frappe.utils.flt(doc.total_leave_days):g}"})
+			if getattr(doc, "description", None):
+				facts.append({"title": "Reason:", "value": doc.description})
+		elif doctype == "Attendance Regularization":
+			if getattr(doc, "from_date", None):
+				facts.append({"title": "From Date:", "value": frappe.utils.format_date(doc.from_date)})
+			if getattr(doc, "to_date", None):
+				facts.append({"title": "To Date:", "value": frappe.utils.format_date(doc.to_date)})
+			if getattr(doc, "shift", None):
+				facts.append({"title": "Shift:", "value": doc.shift})
+			reason_val = getattr(doc, "reason", None) or getattr(doc, "description", None)
+			if reason_val:
+				facts.append({"title": "Reason:", "value": reason_val})
+		elif doctype == "Expense Claim":
+			if getattr(doc, "posting_date", None):
+				facts.append({"title": "Posting Date:", "value": frappe.utils.format_date(doc.posting_date)})
+			if getattr(doc, "total_claimed_amount", None) is not None:
+				facts.append({"title": "Claimed Amount:", "value": f"{frappe.utils.flt(doc.total_claimed_amount):,.2f}"})
+			if getattr(doc, "total_sanctioned_amount", None):
+				facts.append({"title": "Sanctioned Amount:", "value": f"{frappe.utils.flt(doc.total_sanctioned_amount):,.2f}"})
+			if getattr(doc, "remark", None):
+				facts.append({"title": "Remark:", "value": doc.remark})
+
+		rejection_reason = (getattr(doc, "custom_teams_rejection_reason", None) or "").strip()
+		if rejection_reason:
+			facts.append({"title": "Rejection Reason:", "value": rejection_reason})
+
+		status_lower = f"{action} {status_label}".lower()
+		decision_verb = "Approved" if "approv" in status_lower else ("Rejected" if "reject" in status_lower else str(status_label))
 
 		card = {
 			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
@@ -775,19 +825,19 @@ def notify_creator_of_decision(doc, *, action: str, action_by: str, status: str 
 			"body": [
 				{
 					"type": "Container",
-					"style": "good" if action.lower() == "approved" else "attention",
+					"style": "good" if "approv" in status_lower else "attention",
 					"bleed": True,
 					"items": [
 						{
 							"type": "TextBlock",
-							"text": f"{doctype} {status_label}",
+							"text": f"{doctype} {decision_verb}",
 							"weight": "Bolder",
 							"size": "Medium",
 							"wrap": True,
 						},
 						{
 							"type": "TextBlock",
-							"text": f"{name} • {status_label} by {actor_name}",
+							"text": f"{name} • {decision_verb} by {actor_name}",
 							"isSubtle": True,
 							"spacing": "None",
 							"wrap": True,
@@ -798,11 +848,7 @@ def notify_creator_of_decision(doc, *, action: str, action_by: str, status: str 
 					"type": "FactSet",
 					"separator": True,
 					"spacing": "Medium",
-					"facts": [
-						{"title": "Document:", "value": f"{doctype} / {name}"},
-						{"title": "Status:", "value": str(status_label)},
-						{"title": "Action By:", "value": actor_name or "-"},
-					],
+					"facts": facts,
 				},
 			],
 			"actions": [

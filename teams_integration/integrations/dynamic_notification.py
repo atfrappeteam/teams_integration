@@ -819,8 +819,11 @@ def build_rule_card(payload: dict) -> dict:
 
 	decided = payload.get("decided") or {}
 	if decided:
+		raw_status = str(decided.get("status") or "")
+		raw_lower = raw_status.lower()
+		decision_verb = "Approved" if "approv" in raw_lower else ("Rejected" if "reject" in raw_lower else raw_status)
 		line = _("✅ {0} by {1}").format(
-			decided.get("status") or "", decided.get("action_by") or ""
+			decision_verb, decided.get("action_by") or ""
 		)
 		if decided.get("action_on"):
 			line = f"{line} • {decided['action_on']}"
