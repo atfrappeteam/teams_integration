@@ -1312,7 +1312,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				doctype="Leave Application",
 			)
 
-	if isinstance(value, dict) and value.get("action") in ("quick_query", "submit_leave_request"):
+	if isinstance(value, dict) and value.get("action") in ("quick_query", "submit_leave_request", "submit_attendance_regularization"):
 		if not resolved_email:
 			send_bot_text_reply(
 				service_url,
@@ -1323,6 +1323,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 			return {"ok": True}
 		from teams_integration.integrations.teams_assistant import (
 			handle_quick_query,
+			handle_submit_attendance_regularization,
 			handle_submit_leave_request,
 		)
 
@@ -1334,6 +1335,15 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				conversation_id=conversation_id,
 				settings=settings,
 				sender=sender,
+			)
+		elif value.get("action") == "submit_attendance_regularization":
+			handle_submit_attendance_regularization(
+				value=value,
+				resolved_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+				reply_to_id=(activity.get("replyToId") or "").strip() or None,
 			)
 		else:
 			handle_submit_leave_request(
@@ -1446,6 +1456,11 @@ def _build_welcome_card(first_name: str, bot_name: str = "TeamKlick") -> dict[st
 				"type": "Action.Submit",
 				"title": "Apply Leave",
 				"data": {"action": "quick_query", "query": "apply_leave"},
+			},
+			{
+				"type": "Action.Submit",
+				"title": "Attendance Regularization",
+				"data": {"action": "quick_query", "query": "apply_regularization"},
 			},
 			{
 				"type": "Action.Submit",
