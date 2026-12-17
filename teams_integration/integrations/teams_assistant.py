@@ -275,13 +275,13 @@ def _parse_target_date(raw_text: str) -> tuple[str, bool]:
 		except Exception:
 			pass
 
-	# Month name formats: "18 Dec", "18 December 2026", "Dec 18"
+	# Month name formats: "18 Dec", "21st December 2026", "Dec 18", "December 21st"
 	month_names = (
 		"jan|january|feb|february|mar|march|apr|april|may|jun|june|"
 		"jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december"
 	)
-	m1 = re.search(rf"\b(\d{{1,2}})\s+({month_names})(?:\s+(\d{{4}}))?\b", cleaned)
-	m2 = re.search(rf"\b({month_names})\s+(\d{{1,2}})(?:,?\s+(\d{{4}}))?\b", cleaned)
+	m1 = re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({month_names})(?:,?\s+(\d{{4}}))?\b", cleaned)
+	m2 = re.search(rf"\b({month_names})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?\b", cleaned)
 	day_str, mon_str, yr_str = None, None, None
 	if m1:
 		day_str, mon_str, yr_str = m1.groups()
@@ -501,7 +501,10 @@ def handle_submit_leave_request(
 		)
 		return
 
+	original_user = frappe.session.user
 	try:
+		if resolved_email and frappe.db.exists("User", resolved_email):
+			frappe.set_user(resolved_email)
 		doc = frappe.get_doc(
 			{
 				"doctype": "Leave Application",
@@ -529,6 +532,8 @@ def handle_submit_leave_request(
 			f"Could not create leave request: {exc}",
 			settings,
 		)
+	finally:
+		frappe.set_user(original_user)
 
 
 def _get_employee_for_user(email: str) -> dict[str, Any] | None:
@@ -681,6 +686,72 @@ def _handle_leave_balance_query(
 	)
 
 
+def _get_employee_leave_balances(
+	employee_id: str,
+	as_of_date: str,
+	leave_type: str | None = None,
+) -> list[dict[str, Any]]:
+	"""Return assigned leave types and balances for an employee as of ``as_of_date``."""
+	alloc_filters: dict[str, Any] = {
+		"employee": employee_id,
+		"docstatus": 1,
+		"from_date": ["<=", as_of_date],
+		"to_date": [">=", as_of_date],
+	}
+	if leave_type:
+		alloc_filters["leave_type"] = leave_type
+
+	allocations = frappe.get_all(
+		"Leave Allocation",
+		filters=alloc_filters,
+		fields=["leave_type", "total_leaves_allocated"],
+		order_by="leave_type asc",
+	)
+
+	from hrms.hr.doctype.leave_application.leave_application import (
+		get_leave_balance_on,
+		get_leave_details,
+	)
+
+	try:
+		details = get_leave_details(employee_id, as_of_date)
+		allocation_map = details.get("leave_allocation") or {}
+	except Exception:
+		allocation_map = {}
+
+	rows: list[dict[str, Any]] = []
+	if allocation_map:
+		for lt_name, info in allocation_map.items():
+			if leave_type and lt_name != leave_type:
+				continue
+			rows.append(
+				{
+					"leave_type": lt_name,
+					"allocated": flt(info.get("total_leaves")),
+					"taken": flt(info.get("leaves_taken")),
+					"remaining": flt(info.get("remaining_leaves")),
+				}
+			)
+	elif allocations:
+		seen_types: set[str] = set()
+		for alloc in allocations:
+			if alloc.leave_type in seen_types:
+				continue
+			seen_types.add(alloc.leave_type)
+			balance = flt(get_leave_balance_on(employee_id, alloc.leave_type, as_of_date))
+			allocated = flt(alloc.total_leaves_allocated)
+			rows.append(
+				{
+					"leave_type": alloc.leave_type,
+					"allocated": allocated,
+					"taken": max(allocated - balance, 0),
+					"remaining": balance,
+				}
+			)
+
+	return rows
+
+
 def _send_leave_balance(
 	resolved_email: str,
 	first_name: str,
@@ -700,57 +771,8 @@ def _send_leave_balance(
 		)
 		return
 
-	today = nowdate()
-	alloc_filters: dict[str, Any] = {
-		"employee": employee["name"],
-		"docstatus": 1,
-		"from_date": ["<=", today],
-		"to_date": [">=", today],
-	}
-	if leave_type:
-		alloc_filters["leave_type"] = leave_type
-
-	allocations = frappe.get_all(
-		"Leave Allocation",
-		filters=alloc_filters,
-		fields=["leave_type", "total_leaves_allocated"],
-		order_by="leave_type asc",
-	)
-
-	from hrms.hr.doctype.leave_application.leave_application import get_leave_details
-
-	try:
-		details = get_leave_details(employee["name"], today)
-		allocation_map = details.get("leave_allocation") or {}
-	except Exception:
-		allocation_map = {}
-
-	facts = []
-	if allocation_map:
-		for lt_name, info in allocation_map.items():
-			if leave_type and lt_name != leave_type:
-				continue
-			remaining = flt(info.get("remaining_leaves"))
-			allocated = flt(info.get("total_leaves"))
-			taken = flt(info.get("leaves_taken"))
-			facts.append(
-				{
-					"title": lt_name,
-					"value": f"{remaining:g} Days remaining (Allocated: {allocated:g}, Used: {taken:g})",
-				}
-			)
-	elif allocations:
-		from hrms.hr.doctype.leave_application.leave_application import get_leave_balance_on
-
-		seen_types: set[str] = set()
-		for alloc in allocations:
-			if alloc.leave_type in seen_types:
-				continue
-			seen_types.add(alloc.leave_type)
-			balance = get_leave_balance_on(employee["name"], alloc.leave_type, today)
-			facts.append({"title": alloc.leave_type, "value": f"{flt(balance):g} Days"})
-
-	if not facts:
+	balances = _get_employee_leave_balances(employee["name"], nowdate(), leave_type=leave_type)
+	if not balances:
 		lt_label = f" for **{leave_type}**" if leave_type else ""
 		send_bot_text_reply(
 			service_url,
@@ -760,6 +782,13 @@ def _send_leave_balance(
 		)
 		return
 
+	facts = [
+		{
+			"title": row["leave_type"],
+			"value": f"{row['remaining']:g} Days remaining (Allocated: {row['allocated']:g}, Used: {row['taken']:g})",
+		}
+		for row in balances
+	]
 	title = (
 		f"{leave_type} Balance • {employee['employee_name']}"
 		if leave_type
@@ -792,11 +821,60 @@ def _send_apply_leave_card(
 	default_to_date: str | None = None,
 	default_leave_type: str | None = None,
 ) -> None:
-	leave_types = frappe.get_all("Leave Type", pluck="name", order_by="name asc", limit=20)
-	choices = [{"title": lt, "value": lt} for lt in leave_types] or [{"title": "Casual Leave", "value": "Casual Leave"}]
-	selected_lt = default_leave_type if default_leave_type in leave_types else choices[0]["value"]
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee record linked to your email.",
+			settings,
+		)
+		return
+
 	from_dt = default_from_date or nowdate()
 	to_dt = default_to_date or from_dt
+	balances = _get_employee_leave_balances(employee["name"], from_dt)
+	if not balances:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"No active leave allocations are assigned to **{employee['employee_name']}**. Please contact HR.",
+			settings,
+		)
+		return
+
+	assigned_types = [row["leave_type"] for row in balances]
+	choices = [
+		{"title": f"{row['leave_type']} (Bal: {row['remaining']:g}d)", "value": row["leave_type"]}
+		for row in balances
+	]
+	selected_lt = default_leave_type if default_leave_type in assigned_types else choices[0]["value"]
+
+	balance_rows: list[dict[str, Any]] = [
+		{
+			"type": "ColumnSet",
+			"columns": [
+				{"type": "Column", "width": "stretch", "items": [{"type": "TextBlock", "text": "Leave Type", "weight": "Bolder", "size": "Small"}]},
+				{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": "Alloc", "weight": "Bolder", "size": "Small"}]},
+				{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": "Used", "weight": "Bolder", "size": "Small"}]},
+				{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": "Bal", "weight": "Bolder", "size": "Small"}]},
+			],
+		}
+	]
+	for row in balances:
+		balance_rows.append(
+			{
+				"type": "ColumnSet",
+				"spacing": "Small",
+				"separator": True,
+				"columns": [
+					{"type": "Column", "width": "stretch", "items": [{"type": "TextBlock", "text": row["leave_type"], "size": "Small", "wrap": True}]},
+					{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": f"{row['allocated']:g}", "size": "Small"}]},
+					{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": f"{row['taken']:g}", "size": "Small"}]},
+					{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": f"{row['remaining']:g}", "weight": "Bolder", "size": "Small"}]},
+				],
+			}
+		)
 
 	card = {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
@@ -805,9 +883,15 @@ def _send_apply_leave_card(
 		"body": [
 			{
 				"type": "TextBlock",
-				"text": "Apply for Leave",
+				"text": f"Apply for Leave • {employee['employee_name']}",
 				"weight": "Bolder",
 				"size": "Medium",
+			},
+			{
+				"type": "Container",
+				"style": "emphasis",
+				"spacing": "Small",
+				"items": balance_rows,
 			},
 			{
 				"type": "Input.ChoiceSet",

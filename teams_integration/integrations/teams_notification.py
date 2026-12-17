@@ -742,11 +742,16 @@ def notify_creator_of_decision(doc, *, action: str, action_by: str, status: str 
 		if not _is_approver_delivery_configured(settings):
 			return
 
-		owner = (getattr(doc, "owner", None) or "").strip()
-		if not owner or owner in ("Administrator", "Guest"):
+		recipient_user = (getattr(doc, "owner", None) or "").strip()
+		if getattr(doc, "employee", None):
+			emp_user = (frappe.db.get_value("Employee", doc.employee, "user_id") or "").strip()
+			if emp_user:
+				recipient_user = emp_user
+
+		if not recipient_user or recipient_user in ("Administrator", "Guest"):
 			return
 
-		creator_email = resolve_user_email(owner)
+		creator_email = resolve_user_email(recipient_user)
 		actor_email = resolve_user_email(action_by)
 		if not creator_email:
 			return
