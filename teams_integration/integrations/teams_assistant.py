@@ -714,10 +714,6 @@ def _send_apply_regularization_card(
 		)
 		return
 
-	meta = frappe.get_meta("Attendance Regularization")
-	status_choices = _get_select_choices(meta, "attendance_status", ["Present", "Half Day", "Work From Home"])
-	type_choices = _get_select_choices(meta, "attendance_type", ["Check In", "Check Out", "Both"])
-
 	from_dt = default_from_date or nowdate()
 	to_dt = default_to_date or from_dt
 	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
@@ -741,83 +737,52 @@ def _send_apply_regularization_card(
 			"value": to_dt,
 		},
 		{
-			"type": "Input.ChoiceSet",
-			"id": "attendance_status",
-			"label": "Attendance Status",
-			"style": "compact",
+			"type": "ColumnSet",
+			"columns": [
+				{
+					"type": "Column",
+					"width": "stretch",
+					"items": [
+						{
+							"type": "Input.Time",
+							"id": "in_time",
+							"label": "In Time",
+							"value": "09:30",
+						}
+					],
+				},
+				{
+					"type": "Column",
+					"width": "stretch",
+					"items": [
+						{
+							"type": "Input.Time",
+							"id": "out_time",
+							"label": "Out Time",
+							"value": "18:30",
+						}
+					],
+				},
+			],
+		},
+		{
+			"type": "Input.Toggle",
+			"id": "is_work_from_home",
+			"title": "Work From Home",
+			"value": "0",
+			"valueOn": "1",
+			"valueOff": "0",
+		},
+		{
+			"type": "Input.Text",
+			"id": "reason",
+			"label": "Reason",
 			"isRequired": True,
-			"errorMessage": "Attendance Status is required.",
-			"value": status_choices[0]["value"],
-			"choices": status_choices,
+			"errorMessage": "Reason is required.",
+			"isMultiline": True,
+			"placeholder": "Enter reason for attendance regularization",
 		},
 	]
-	if meta.has_field("attendance_type"):
-		inputs.append(
-			{
-				"type": "Input.ChoiceSet",
-				"id": "attendance_type",
-				"label": "Attendance Type",
-				"style": "compact",
-				"isRequired": True,
-				"errorMessage": "Attendance Type is required.",
-				"value": type_choices[0]["value"],
-				"choices": type_choices,
-			}
-		)
-	inputs.extend(
-		[
-			{
-				"type": "ColumnSet",
-				"columns": [
-					{
-						"type": "Column",
-						"width": "stretch",
-						"items": [
-							{
-								"type": "Input.Time",
-								"id": "in_time",
-								"label": "In Time",
-								"isRequired": True,
-								"errorMessage": "In Time is required.",
-								"value": "09:30",
-							}
-						],
-					},
-					{
-						"type": "Column",
-						"width": "stretch",
-						"items": [
-							{
-								"type": "Input.Time",
-								"id": "out_time",
-								"label": "Out Time",
-								"isRequired": True,
-								"errorMessage": "Out Time is required.",
-								"value": "18:30",
-							}
-						],
-					},
-				],
-			},
-			{
-				"type": "Input.Toggle",
-				"id": "is_work_from_home",
-				"title": "Work From Home",
-				"value": "0",
-				"valueOn": "1",
-				"valueOff": "0",
-			},
-			{
-				"type": "Input.Text",
-				"id": "reason",
-				"label": "Reason",
-				"isRequired": True,
-				"errorMessage": "Reason is required.",
-				"isMultiline": True,
-				"placeholder": "Enter reason for attendance regularization",
-			},
-		]
-	)
 
 	card = {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
@@ -900,21 +865,42 @@ def handle_submit_attendance_regularization(
 
 	from_date = (value.get("from_date") or "").strip()
 	to_date = (value.get("date") or value.get("to_date") or "").strip()
-	attendance_status = (value.get("attendance_status") or "").strip()
-	attendance_type = (value.get("attendance_type") or "").strip()
 	in_time = (value.get("in_time") or "").strip()
 	out_time = (value.get("out_time") or "").strip()
 	is_wfh = cint(value.get("is_work_from_home"))
 	reason = (value.get("reason") or "").strip()
 
-	if not (from_date and to_date and attendance_status and in_time and out_time and reason):
+	if not (from_date and to_date and reason):
 		send_bot_text_reply(
 			service_url,
 			conversation_id,
-			"Please fill in all mandatory fields: From Date, To Date, Attendance Status, In Time, Out Time, and Reason.",
+			"Please fill in all mandatory fields: From Date, To Date, and Reason.",
 			settings,
 		)
 		return
+
+	if not is_wfh and not (in_time and out_time):
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"In Time and Out Time are required unless Work From Home is checked.",
+			settings,
+		)
+		return
+
+	meta = frappe.get_meta("Attendance Regularization")
+	status_opts = [o["value"] for o in _get_select_choices(meta, "attendance_status", ["Present", "Work From Home"])]
+	if is_wfh and "Work From Home" in status_opts:
+		attendance_status = "Work From Home"
+	elif "Present" in status_opts:
+		attendance_status = "Present"
+	else:
+		attendance_status = status_opts[0]
+
+	attendance_type = (value.get("attendance_type") or "").strip()
+	if not attendance_type and meta.has_field("attendance_type"):
+		type_opts = [o["value"] for o in _get_select_choices(meta, "attendance_type", ["Regular"])]
+		attendance_type = type_opts[0] if type_opts else ""
 
 	leave_approver = _resolve_employee_leave_approver(employee["name"])
 	if not leave_approver:
@@ -935,18 +921,20 @@ def handle_submit_attendance_regularization(
 	try:
 		if resolved_email and frappe.db.exists("User", resolved_email):
 			frappe.set_user(resolved_email)
-		payload = {
+		payload: dict[str, Any] = {
 			"doctype": "Attendance Regularization",
 			"employee": employee["name"],
 			"leave_approver": leave_approver,
 			"from_date": from_date,
 			"date": to_date,
 			"attendance_status": attendance_status,
-			"in_time": in_time_full,
-			"out_time": out_time_full,
 			"is_work_from_home": is_wfh,
 			"reason": reason,
 		}
+		if not is_wfh and in_time_full:
+			payload["in_time"] = in_time_full
+		if not is_wfh and out_time_full:
+			payload["out_time"] = out_time_full
 		if attendance_type:
 			payload["attendance_type"] = attendance_type
 		doc = frappe.get_doc(payload)
@@ -974,8 +962,8 @@ def handle_submit_attendance_regularization(
 			from_date=from_date,
 			to_date=to_date,
 			attendance_status=attendance_status,
-			in_time=in_time,
-			out_time=out_time,
+			in_time="" if is_wfh else in_time,
+			out_time="" if is_wfh else out_time,
 			reason=reason,
 			status_label=workflow_state or "Open",
 			service_url=service_url,
@@ -1047,7 +1035,7 @@ def _lock_submitted_regularization_card(
 					{"title": "Attendance Status:", "value": attendance_status},
 					{"title": "From Date:", "value": format_date(from_date)},
 					{"title": "To Date:", "value": format_date(to_date)},
-					{"title": "In / Out Time:", "value": f"{in_time} – {out_time}"},
+					{"title": "In / Out Time:", "value": f"{in_time} – {out_time}" if (in_time or out_time) else "Work From Home"},
 					{"title": "Reason:", "value": reason},
 				],
 			},
