@@ -349,13 +349,25 @@ def send_bot_text_reply(service_url: str, conversation_id: str, text: str, setti
 
 	normalized_url = service_url.rstrip("/") + "/"
 	token = get_bot_access_token(settings)
-	resp = requests.post(
-		f"{normalized_url}v3/conversations/{quote(conversation_id, safe='')}/activities",
-		headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-		json={"type": "message", "text": text},
-		timeout=cint(settings.request_timeout_seconds) or 15,
-	)
-	if not (200 <= resp.status_code < 300):
+	url = f"{normalized_url}v3/conversations/{quote(conversation_id, safe='')}/activities"
+	headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+	timeout = cint(settings.request_timeout_seconds) or 15
+
+	resp = None
+	for attempt in range(2):
+		try:
+			resp = requests.post(url, headers=headers, json={"type": "message", "text": text}, timeout=timeout)
+			break
+		except requests.exceptions.RequestException as exc:
+			if attempt == 0:
+				continue
+			frappe.log_error(
+				title="Teams Bot Text Reply Warning",
+				message=f"Conversation {conversation_id}: {exc}",
+			)
+			return
+
+	if resp is not None and not (200 <= resp.status_code < 300):
 		frappe.log_error(
 			title="Teams Bot Text Reply Warning",
 			message=f"Conversation {conversation_id}: HTTP {resp.status_code} - {resp.text[:500]}",

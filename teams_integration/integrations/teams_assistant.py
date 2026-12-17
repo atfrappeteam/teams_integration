@@ -502,6 +502,8 @@ def handle_submit_leave_request(
 		return
 
 	original_user = frappe.session.user
+	created_name = None
+	workflow_state = None
 	try:
 		if resolved_email and frappe.db.exists("User", resolved_email):
 			frappe.set_user(resolved_email)
@@ -517,15 +519,9 @@ def handle_submit_leave_request(
 			}
 		)
 		doc.insert(ignore_permissions=True)
+		created_name = doc.name
 		workflow_state = _auto_submit_leave_workflow(doc)
 		frappe.db.commit()
-		state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
-		send_bot_text_reply(
-			service_url,
-			conversation_id,
-			f"Leave request **{doc.name}** ({leave_type}: {format_date(from_date)} to {format_date(to_date)}) has been submitted{state_suffix}.",
-			settings,
-		)
 	except Exception as exc:
 		frappe.log_error(title="Teams Apply Leave Error", message=frappe.get_traceback())
 		send_bot_text_reply(
@@ -534,8 +530,17 @@ def handle_submit_leave_request(
 			f"Could not create leave request: {exc}",
 			settings,
 		)
+		return
 	finally:
 		frappe.set_user(original_user)
+
+	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		f"Leave request **{created_name}** ({leave_type}: {format_date(from_date)} to {format_date(to_date)}) has been submitted{state_suffix}.",
+		settings,
+	)
 
 
 def _auto_submit_leave_workflow(doc) -> str | None:
@@ -887,29 +892,47 @@ def _send_apply_leave_card(
 
 	balance_rows: list[dict[str, Any]] = [
 		{
-			"type": "ColumnSet",
-			"columns": [
-				{"type": "Column", "width": "stretch", "items": [{"type": "TextBlock", "text": "Leave Type", "weight": "Bolder", "size": "Small"}]},
-				{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": "Alloc", "weight": "Bolder", "size": "Small"}]},
-				{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": "Used", "weight": "Bolder", "size": "Small"}]},
-				{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": "Bal", "weight": "Bolder", "size": "Small"}]},
+			"type": "Container",
+			"style": "accent",
+			"bleed": False,
+			"items": [
+				{
+					"type": "ColumnSet",
+					"columns": [
+						{"type": "Column", "width": "stretch", "items": [{"type": "TextBlock", "text": "Leave Type", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+						{"type": "Column", "width": "48px", "items": [{"type": "TextBlock", "text": "Alloc", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+						{"type": "Column", "width": "48px", "items": [{"type": "TextBlock", "text": "Used", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+						{"type": "Column", "width": "48px", "items": [{"type": "TextBlock", "text": "Bal", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+					],
+				}
 			],
 		}
 	]
-	for row in balances:
+	for idx, row in enumerate(balances):
+		bal_color = "Good" if row["remaining"] > 0 else "Attention"
+		used_color = "Warning" if row["taken"] > 0 else "Default"
 		balance_rows.append(
 			{
-				"type": "ColumnSet",
-				"spacing": "Small",
+				"type": "Container",
+				"style": "emphasis" if idx % 2 == 1 else "default",
+				"spacing": "None",
 				"separator": True,
-				"columns": [
-					{"type": "Column", "width": "stretch", "items": [{"type": "TextBlock", "text": row["leave_type"], "size": "Small", "wrap": True}]},
-					{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": f"{row['allocated']:g}", "size": "Small"}]},
-					{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": f"{row['taken']:g}", "size": "Small"}]},
-					{"type": "Column", "width": "auto", "items": [{"type": "TextBlock", "text": f"{row['remaining']:g}", "weight": "Bolder", "size": "Small"}]},
+				"items": [
+					{
+						"type": "ColumnSet",
+						"columns": [
+							{"type": "Column", "width": "stretch", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": row["leave_type"], "size": "Small", "weight": "Bolder", "wrap": True}]},
+							{"type": "Column", "width": "48px", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['allocated']:g}", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+							{"type": "Column", "width": "48px", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['taken']:g}", "size": "Small", "color": used_color, "isSubtle": row["taken"] <= 0, "horizontalAlignment": "Right"}]},
+							{"type": "Column", "width": "48px", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['remaining']:g}", "weight": "Bolder", "size": "Small", "color": bal_color, "horizontalAlignment": "Right"}]},
+						],
+					}
 				],
 			}
 		)
+
+	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
+	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
 
 	card = {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
@@ -917,49 +940,72 @@ def _send_apply_leave_card(
 		"version": "1.4",
 		"body": [
 			{
-				"type": "TextBlock",
-				"text": f"Apply for Leave • {employee['employee_name']}",
-				"weight": "Bolder",
-				"size": "Medium",
+				"type": "Container",
+				"style": "accent",
+				"bleed": True,
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": "Apply for Leave",
+						"weight": "Bolder",
+						"size": "Large",
+						"color": "Accent",
+					},
+					{
+						"type": "TextBlock",
+						"text": subtitle_text,
+						"isSubtle": True,
+						"spacing": "None",
+						"size": "Small",
+						"wrap": True,
+					},
+				],
 			},
 			{
 				"type": "Container",
-				"style": "emphasis",
-				"spacing": "Small",
+				"spacing": "Medium",
 				"items": balance_rows,
 			},
 			{
-				"type": "Input.ChoiceSet",
-				"id": "leave_type",
-				"label": "Leave Type",
-				"style": "compact",
-				"value": selected_lt,
-				"choices": choices,
-			},
-			{
-				"type": "Input.Date",
-				"id": "from_date",
-				"label": "From Date",
-				"value": from_dt,
-			},
-			{
-				"type": "Input.Date",
-				"id": "to_date",
-				"label": "To Date",
-				"value": to_dt,
-			},
-			{
-				"type": "Input.Text",
-				"id": "reason",
-				"label": "Reason",
-				"isMultiline": True,
-				"placeholder": "Enter reason for leave",
+				"type": "Container",
+				"spacing": "Medium",
+				"separator": True,
+				"items": [
+					{
+						"type": "Input.ChoiceSet",
+						"id": "leave_type",
+						"label": "Leave Type",
+						"style": "compact",
+						"value": selected_lt,
+						"choices": choices,
+					},
+					{
+						"type": "Input.Date",
+						"id": "from_date",
+						"label": "From Date",
+						"value": from_dt,
+					},
+					{
+						"type": "Input.Date",
+						"id": "to_date",
+						"label": "To Date",
+						"value": to_dt,
+					},
+					{
+						"type": "Input.Text",
+						"id": "reason",
+						"label": "Reason",
+						"isMultiline": True,
+						"placeholder": "Enter reason for leave",
+					},
+				],
 			},
 		],
 		"actions": [
 			{
 				"type": "Action.Submit",
 				"title": "Submit Leave Request",
+				"style": "positive",
 				"data": {"action": "submit_leave_request"},
 			}
 		],
