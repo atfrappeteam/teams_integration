@@ -62,6 +62,8 @@ def handle_quick_query(
 		_send_leave_balance(resolved_email, first_name, service_url, conversation_id, settings)
 	elif query == "apply_leave":
 		_send_apply_leave_card(resolved_email, service_url, conversation_id, settings)
+	elif query == "apply_regularization":
+		_send_apply_regularization_card(resolved_email, service_url, conversation_id, settings)
 	elif query == "team_availability":
 		_send_team_availability(resolved_email, nowdate(), service_url, conversation_id, settings)
 	else:
@@ -192,6 +194,31 @@ def handle_text_message(
 		)
 		return
 
+	if any(k in cleaned for k in ("regularization", "regularize", "regularise")):
+		if any(k in cleaned for k in ("need", "apply", "want", "take", "request", "submit", "create", "regularize", "regularise")):
+			if not _mentions_self(cleaned):
+				caller = _get_employee_for_user(resolved_email)
+				target_emp, err = _find_target_employee(raw_text, resolved_email)
+				if err or (target_emp and (not caller or target_emp["name"] != caller["name"])):
+					send_bot_text_reply(
+						service_url,
+						conversation_id,
+						"You can only apply for attendance regularization under your own employee record.",
+						settings,
+					)
+					return
+			_send_apply_regularization_card(
+				resolved_email,
+				service_url,
+				conversation_id,
+				settings,
+				default_from_date=target_date,
+				default_to_date=target_date,
+			)
+			return
+		_handle_regularization_query(raw_text, resolved_email, service_url, conversation_id, settings)
+		return
+
 	if "attendance" in cleaned or "present" in cleaned or "checked in" in cleaned:
 		_handle_attendance_query(
 			raw_text=raw_text,
@@ -219,10 +246,6 @@ def handle_text_message(
 
 	if any(k in cleaned for k in ("expense", "expenses", "claim", "claims")):
 		_handle_expense_query(raw_text, resolved_email, service_url, conversation_id, settings)
-		return
-
-	if any(k in cleaned for k in ("regularization", "regularize", "regularise")):
-		_handle_regularization_query(raw_text, resolved_email, service_url, conversation_id, settings)
 		return
 
 	if "shift" in cleaned:
@@ -659,6 +682,390 @@ def _lock_submitted_leave_card(
 		update_bot_adaptive_card(service_url, conversation_id, reply_to_id, card, settings)
 	except Exception:
 		frappe.log_error(title="Teams Lock Apply Leave Card Warning", message=frappe.get_traceback())
+
+
+def _parse_time_input(raw_time: str) -> str | None:
+	"""Parse flexible time strings (e.g. '09:34', '9:34 AM', '18:45') into 'HH:MM:SS'."""
+	cleaned = re.sub(r"\s+", " ", (raw_time or "").strip()).upper()
+	if not cleaned:
+		return None
+	for fmt in ("%H:%M:%S", "%H:%M", "%I:%M %p", "%I:%M%p", "%I %p"):
+		try:
+			return datetime.strptime(cleaned, fmt).strftime("%H:%M:%S")
+		except ValueError:
+			continue
+	return None
+
+
+def _get_select_choices(meta, fieldname: str, fallback: list[str]) -> list[dict[str, str]]:
+	"""Return Adaptive Card ChoiceSet options from a DocType Select field."""
+	field = meta.get_field(fieldname) if meta else None
+	raw_opts = [opt.strip() for opt in ((getattr(field, "options", None) or "").splitlines()) if opt.strip()]
+	opts = raw_opts or fallback
+	return [{"title": o, "value": o} for o in opts]
+
+
+def _send_apply_regularization_card(
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	default_from_date: str | None = None,
+	default_to_date: str | None = None,
+) -> None:
+	if not frappe.db.exists("DocType", "Attendance Regularization"):
+		send_bot_text_reply(service_url, conversation_id, "Attendance Regularization is not enabled on this site.", settings)
+		return
+
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee record linked to your email.",
+			settings,
+		)
+		return
+
+	from_dt = default_from_date or nowdate()
+	to_dt = default_to_date or from_dt
+	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
+	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
+
+	inputs: list[dict[str, Any]] = [
+		{
+			"type": "Input.Date",
+			"id": "from_date",
+			"label": "From Date",
+			"isRequired": True,
+			"errorMessage": "From Date is required.",
+			"value": from_dt,
+		},
+		{
+			"type": "Input.Date",
+			"id": "date",
+			"label": "To Date",
+			"isRequired": True,
+			"errorMessage": "To Date is required.",
+			"value": to_dt,
+		},
+		{
+			"type": "ColumnSet",
+			"columns": [
+				{
+					"type": "Column",
+					"width": "stretch",
+					"items": [
+						{
+							"type": "Input.Text",
+							"id": "in_time",
+							"label": "In Time * (optional if WFH)",
+							"placeholder": "e.g. 09:34 or 9:34 AM",
+						}
+					],
+				},
+				{
+					"type": "Column",
+					"width": "stretch",
+					"items": [
+						{
+							"type": "Input.Text",
+							"id": "out_time",
+							"label": "Out Time * (optional if WFH)",
+							"placeholder": "e.g. 18:45 or 6:45 PM",
+						}
+					],
+				},
+			],
+		},
+		{
+			"type": "Input.Toggle",
+			"id": "is_work_from_home",
+			"title": "Work From Home",
+			"value": "0",
+			"valueOn": "1",
+			"valueOff": "0",
+		},
+		{
+			"type": "Input.Text",
+			"id": "reason",
+			"label": "Reason",
+			"isRequired": True,
+			"errorMessage": "Reason is required.",
+			"isMultiline": True,
+			"placeholder": "Enter reason for attendance regularization",
+		},
+	]
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.5",
+		"body": [
+			{
+				"type": "Container",
+				"style": "accent",
+				"bleed": True,
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": "Apply Attendance Regularization",
+						"weight": "Bolder",
+						"size": "Large",
+						"color": "Accent",
+					},
+					{
+						"type": "TextBlock",
+						"text": subtitle_text,
+						"isSubtle": True,
+						"spacing": "None",
+						"size": "Small",
+						"wrap": True,
+					},
+				],
+			},
+			{
+				"type": "Container",
+				"spacing": "Medium",
+				"separator": True,
+				"items": inputs,
+			},
+		],
+		"actions": [
+			{
+				"type": "Action.Submit",
+				"title": "Submit Regularization",
+				"style": "positive",
+				"data": {"action": "submit_attendance_regularization"},
+			}
+		],
+	}
+	_send_card(service_url, conversation_id, card, "Apply Attendance Regularization", settings)
+
+
+def handle_submit_attendance_regularization(
+	value: dict[str, Any],
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	reply_to_id: str | None = None,
+) -> None:
+	"""Create an Attendance Regularization from the Teams Adaptive Card."""
+	if not frappe.db.exists("DocType", "Attendance Regularization"):
+		send_bot_text_reply(service_url, conversation_id, "Attendance Regularization is not enabled on this site.", settings)
+		return
+
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee linked to your email.",
+			settings,
+		)
+		return
+
+	requested_employee = (value.get("employee") or "").strip()
+	if requested_employee and requested_employee != employee["name"]:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"You can only apply for attendance regularization under your own employee record.",
+			settings,
+		)
+		return
+
+	from_date = (value.get("from_date") or "").strip()
+	to_date = (value.get("date") or value.get("to_date") or "").strip()
+	in_time = (value.get("in_time") or "").strip()
+	out_time = (value.get("out_time") or "").strip()
+	is_wfh = cint(value.get("is_work_from_home"))
+	reason = (value.get("reason") or "").strip()
+
+	if not (from_date and to_date and reason):
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Please fill in all mandatory fields: From Date, To Date, and Reason.",
+			settings,
+		)
+		return
+
+	if not is_wfh and not (in_time and out_time):
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"In Time and Out Time are required unless Work From Home is checked.",
+			settings,
+		)
+		return
+
+	in_time_full = _parse_time_input(in_time) if in_time else ""
+	out_time_full = _parse_time_input(out_time) if out_time else ""
+	if not is_wfh and (not in_time_full or not out_time_full):
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Invalid time format. Please enter In Time and Out Time like `09:34` or `9:34 AM`.",
+			settings,
+		)
+		return
+
+	meta = frappe.get_meta("Attendance Regularization")
+	status_opts = [o["value"] for o in _get_select_choices(meta, "attendance_status", ["Present", "Work From Home"])]
+	if is_wfh and "Work From Home" in status_opts:
+		attendance_status = "Work From Home"
+	elif "Present" in status_opts:
+		attendance_status = "Present"
+	else:
+		attendance_status = status_opts[0]
+
+	attendance_type = (value.get("attendance_type") or "").strip()
+	if not attendance_type and meta.has_field("attendance_type"):
+		type_opts = [o["value"] for o in _get_select_choices(meta, "attendance_type", ["Regular"])]
+		attendance_type = type_opts[0] if type_opts else ""
+
+	leave_approver = _resolve_employee_leave_approver(employee["name"])
+	if not leave_approver:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"No Approver is configured on your Employee record. Please contact HR.",
+			settings,
+		)
+		return
+
+	original_user = frappe.session.user
+	created_name = None
+	workflow_state = None
+	try:
+		if resolved_email and frappe.db.exists("User", resolved_email):
+			frappe.set_user(resolved_email)
+		payload: dict[str, Any] = {
+			"doctype": "Attendance Regularization",
+			"employee": employee["name"],
+			"leave_approver": leave_approver,
+			"from_date": from_date,
+			"date": to_date,
+			"attendance_status": attendance_status,
+			"is_work_from_home": is_wfh,
+			"reason": reason,
+		}
+		if not is_wfh and in_time_full:
+			payload["in_time"] = in_time_full
+		if not is_wfh and out_time_full:
+			payload["out_time"] = out_time_full
+		if attendance_type:
+			payload["attendance_type"] = attendance_type
+		doc = frappe.get_doc(payload)
+		doc.insert(ignore_permissions=True)
+		created_name = doc.name
+		workflow_state = _auto_submit_leave_workflow(doc)
+		frappe.db.commit()
+	except Exception as exc:
+		frappe.log_error(title="Teams Apply Attendance Regularization Error", message=frappe.get_traceback())
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Could not create attendance regularization: {exc}",
+			settings,
+		)
+		return
+	finally:
+		frappe.set_user(original_user)
+
+	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
+	if reply_to_id:
+		_lock_submitted_regularization_card(
+			employee=employee,
+			reg_name=created_name,
+			from_date=from_date,
+			to_date=to_date,
+			attendance_status=attendance_status,
+			in_time="" if is_wfh else in_time,
+			out_time="" if is_wfh else out_time,
+			reason=reason,
+			status_label=workflow_state or "Open",
+			service_url=service_url,
+			conversation_id=conversation_id,
+			reply_to_id=reply_to_id,
+			settings=settings,
+		)
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		f"Attendance Regularization **{created_name}** ({format_date(from_date)} to {format_date(to_date)}) has been submitted{state_suffix}.",
+		settings,
+	)
+
+
+def _lock_submitted_regularization_card(
+	*,
+	employee: dict[str, Any],
+	reg_name: str,
+	from_date: str,
+	to_date: str,
+	attendance_status: str,
+	in_time: str,
+	out_time: str,
+	reason: str,
+	status_label: str,
+	service_url: str,
+	conversation_id: str,
+	reply_to_id: str,
+	settings,
+) -> None:
+	"""Replace the Apply Attendance Regularization card with a read-only summary."""
+	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
+	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.5",
+		"body": [
+			{
+				"type": "Container",
+				"style": "good",
+				"bleed": True,
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": "Attendance Regularization Submitted",
+						"weight": "Bolder",
+						"size": "Large",
+						"color": "Good",
+					},
+					{
+						"type": "TextBlock",
+						"text": subtitle_text,
+						"isSubtle": True,
+						"spacing": "None",
+						"size": "Small",
+						"wrap": True,
+					},
+				],
+			},
+			{
+				"type": "FactSet",
+				"spacing": "Medium",
+				"separator": True,
+				"facts": [
+					{"title": "Request ID:", "value": reg_name},
+					{"title": "Status:", "value": status_label},
+					{"title": "Attendance Status:", "value": attendance_status},
+					{"title": "From Date:", "value": format_date(from_date)},
+					{"title": "To Date:", "value": format_date(to_date)},
+					{"title": "In / Out Time:", "value": f"{in_time} – {out_time}" if (in_time or out_time) else "Work From Home"},
+					{"title": "Reason:", "value": reason},
+				],
+			},
+		],
+	}
+	try:
+		update_bot_adaptive_card(service_url, conversation_id, reply_to_id, card, settings)
+	except Exception:
+		frappe.log_error(title="Teams Lock Regularization Card Warning", message=frappe.get_traceback())
 
 
 def _auto_submit_leave_workflow(doc) -> str | None:
@@ -1884,6 +2291,61 @@ def _handle_regularization_query(raw_text: str, resolved_email: str, service_url
 		send_bot_text_reply(service_url, conversation_id, "Attendance Regularization is not enabled on this site.", settings)
 		return
 
+	cleaned = raw_text.lower()
+	meta = frappe.get_meta("Attendance Regularization")
+	to_field = "to_date" if meta.has_field("to_date") else ("date" if meta.has_field("date") else "from_date")
+	fields = ["name", "employee_name", "from_date", to_field, "workflow_state", "docstatus"]
+	for opt_field in ("attendance_status", "in_time", "out_time", "reason"):
+		if meta.has_field(opt_field):
+			fields.append(opt_field)
+
+	# Team / pending regularization query
+	if any(w in cleaned for w in ("who", "team", "pending", "all")):
+		authorized_ids = _get_authorized_employee_ids(resolved_email)
+		filters: dict[str, Any] = {"docstatus": ["<", 2]}
+		if "pending" in cleaned:
+			filters["docstatus"] = 0
+		if authorized_ids is not None:
+			if not authorized_ids:
+				send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+				return
+			filters["employee"] = ["in", authorized_ids]
+
+		regs = frappe.get_all(
+			"Attendance Regularization",
+			filters=filters,
+			fields=fields,
+			order_by="creation desc",
+			limit=10,
+		)
+		if not regs:
+			send_bot_text_reply(service_url, conversation_id, "No attendance regularizations found for your team.", settings)
+			return
+
+		facts = []
+		for r in regs:
+			state = r.get("workflow_state") or ("Submitted" if r.docstatus == 1 else "Draft")
+			to_val = r.get(to_field) or r.get("from_date")
+			date_str = f"{format_date(r.from_date)} – {format_date(to_val)}" if r.get("from_date") else "-"
+			status_extra = f" • {r.get('attendance_status')}" if r.get("attendance_status") else ""
+			facts.append(
+				{
+					"title": f"{r.employee_name} ({state})",
+					"value": f"{date_str}{status_extra} • {r.name}",
+				}
+			)
+		card = {
+			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+			"type": "AdaptiveCard",
+			"version": "1.4",
+			"body": [
+				{"type": "TextBlock", "text": "Team Attendance Regularizations", "weight": "Bolder", "size": "Medium"},
+				{"type": "FactSet", "facts": facts},
+			],
+		}
+		_send_card(service_url, conversation_id, card, "Team Attendance Regularizations", settings)
+		return
+
 	target_emp, err = _resolve_query_employee(raw_text, resolved_email)
 	if err:
 		send_bot_text_reply(service_url, conversation_id, err, settings)
@@ -1895,7 +2357,7 @@ def _handle_regularization_query(raw_text: str, resolved_email: str, service_url
 	regs = frappe.get_all(
 		"Attendance Regularization",
 		filters={"employee": target_emp["name"], "docstatus": ["<", 2]},
-		fields=["name", "from_date", "to_date", "workflow_state", "docstatus"],
+		fields=fields,
 		order_by="creation desc",
 		limit=8,
 	)
@@ -1903,13 +2365,18 @@ def _handle_regularization_query(raw_text: str, resolved_email: str, service_url
 		send_bot_text_reply(service_url, conversation_id, f"No attendance regularizations found for **{target_emp['employee_name']}**.", settings)
 		return
 
-	facts = [
-		{
-			"title": f"{r.name} ({r.workflow_state or ('Submitted' if r.docstatus == 1 else 'Draft')})",
-			"value": f"{format_date(r.from_date)} – {format_date(r.to_date)}",
-		}
-		for r in regs
-	]
+	facts = []
+	for r in regs:
+		state = r.get("workflow_state") or ("Submitted" if r.docstatus == 1 else "Draft")
+		to_val = r.get(to_field) or r.get("from_date")
+		date_str = f"{format_date(r.from_date)} – {format_date(to_val)}" if r.get("from_date") else "-"
+		extra = f" • {r.get('attendance_status')}" if r.get("attendance_status") else ""
+		facts.append(
+			{
+				"title": f"{r.name} ({state})",
+				"value": f"{date_str}{extra}",
+			}
+		)
 	card = {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",

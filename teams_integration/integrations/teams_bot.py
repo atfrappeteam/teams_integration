@@ -638,6 +638,16 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		reject_placeholder="Enter reason for rejecting this leave request...",
 		open_url=payload["leave_application_url"],
 	)
+	leave_balance = flt(payload.get("leave_balance"))
+	if not leave_balance and payload.get("employee") and payload.get("leave_type"):
+		try:
+			from hrms.hr.doctype.leave_application.leave_application import get_leave_balance_on
+
+			as_of = payload.get("from_date") or frappe.utils.nowdate()
+			leave_balance = flt(get_leave_balance_on(payload["employee"], payload["leave_type"], as_of))
+		except Exception:
+			pass
+
 	return _build_adaptive_card(
 		title="Leave Approval Request",
 		subtitle=f"{payload['employee_name']} • {role_line}",
@@ -647,7 +657,7 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		kpi_items=[
 			("From Date", payload["from_date_formatted"]),
 			("To Date", payload["to_date_formatted"]),
-			("Available Balance", str(payload.get("leave_balance", 0))),
+			("Available Balance", f"{leave_balance:g}"),
 		],
 		facts=facts,
 		actions=actions,
@@ -1312,7 +1322,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				doctype="Leave Application",
 			)
 
-	if isinstance(value, dict) and value.get("action") in ("quick_query", "submit_leave_request"):
+	if isinstance(value, dict) and value.get("action") in ("quick_query", "submit_leave_request", "submit_attendance_regularization"):
 		if not resolved_email:
 			send_bot_text_reply(
 				service_url,
@@ -1323,6 +1333,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 			return {"ok": True}
 		from teams_integration.integrations.teams_assistant import (
 			handle_quick_query,
+			handle_submit_attendance_regularization,
 			handle_submit_leave_request,
 		)
 
@@ -1334,6 +1345,15 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				conversation_id=conversation_id,
 				settings=settings,
 				sender=sender,
+			)
+		elif value.get("action") == "submit_attendance_regularization":
+			handle_submit_attendance_regularization(
+				value=value,
+				resolved_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+				reply_to_id=(activity.get("replyToId") or "").strip() or None,
 			)
 		else:
 			handle_submit_leave_request(
@@ -1446,6 +1466,11 @@ def _build_welcome_card(first_name: str, bot_name: str = "TeamKlick") -> dict[st
 				"type": "Action.Submit",
 				"title": "Apply Leave",
 				"data": {"action": "quick_query", "query": "apply_leave"},
+			},
+			{
+				"type": "Action.Submit",
+				"title": "Attendance Regularization",
+				"data": {"action": "quick_query", "query": "apply_regularization"},
 			},
 			{
 				"type": "Action.Submit",
