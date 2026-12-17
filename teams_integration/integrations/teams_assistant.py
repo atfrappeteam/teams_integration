@@ -746,7 +746,7 @@ def _send_apply_regularization_card(
 						{
 							"type": "Input.Time",
 							"id": "in_time",
-							"label": "In Time",
+							"label": "In Time * (optional if WFH)",
 							"value": "09:30",
 						}
 					],
@@ -758,7 +758,7 @@ def _send_apply_regularization_card(
 						{
 							"type": "Input.Time",
 							"id": "out_time",
-							"label": "Out Time",
+							"label": "Out Time * (optional if WFH)",
 							"value": "18:30",
 						}
 					],
