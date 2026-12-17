@@ -135,6 +135,17 @@ def handle_text_message(
 		return
 
 	if "leave" in cleaned and any(k in cleaned for k in ("need", "apply", "want", "take", "request")):
+		if not _mentions_self(cleaned):
+			caller = _get_employee_for_user(resolved_email)
+			target_emp, err = _find_target_employee(raw_text, resolved_email, leave_type=leave_type)
+			if err or (target_emp and (not caller or target_emp["name"] != caller["name"])):
+				send_bot_text_reply(
+					service_url,
+					conversation_id,
+					"You can only apply for leave under your own employee record. Applying leave for another employee is not allowed.",
+					settings,
+				)
+				return
 		_send_apply_leave_card(
 			resolved_email,
 			service_url,
@@ -452,6 +463,16 @@ def handle_submit_leave_request(
 			service_url,
 			conversation_id,
 			"Could not find an active Employee linked to your email.",
+			settings,
+		)
+		return
+
+	requested_employee = (value.get("employee") or "").strip()
+	if requested_employee and requested_employee != employee["name"]:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"You can only apply for leave under your own employee record. Applying leave for another employee is not allowed.",
 			settings,
 		)
 		return
