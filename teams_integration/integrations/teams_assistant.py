@@ -517,11 +517,13 @@ def handle_submit_leave_request(
 			}
 		)
 		doc.insert(ignore_permissions=True)
+		workflow_state = _auto_submit_leave_workflow(doc)
 		frappe.db.commit()
+		state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
 		send_bot_text_reply(
 			service_url,
 			conversation_id,
-			f"Leave request **{doc.name}** ({leave_type}: {format_date(from_date)} to {format_date(to_date)}) has been created.",
+			f"Leave request **{doc.name}** ({leave_type}: {format_date(from_date)} to {format_date(to_date)}) has been submitted{state_suffix}.",
 			settings,
 		)
 	except Exception as exc:
@@ -534,6 +536,39 @@ def handle_submit_leave_request(
 		)
 	finally:
 		frappe.set_user(original_user)
+
+
+def _auto_submit_leave_workflow(doc) -> str | None:
+	"""Automatically advance a newly created Leave Application out of Draft via its active Workflow."""
+	from frappe.model.workflow import apply_workflow, get_transitions, get_workflow_name
+
+	workflow_name = get_workflow_name(doc.doctype)
+	if not workflow_name:
+		return None
+
+	transitions = get_transitions(doc) or []
+	if not transitions:
+		return doc.get("workflow_state")
+
+	forward = [
+		t for t in transitions
+		if not any(bad in (t.get("action") or "").lower() for bad in ("cancel", "reject", "withdraw"))
+		and not any(bad in (t.get("next_state") or "").lower() for bad in ("cancel", "reject", "draft"))
+	]
+	if not forward:
+		return doc.get("workflow_state")
+
+	preferred = next(
+		(
+			t for t in forward
+			if any(kw in (t.get("action") or "").lower() or kw in (t.get("next_state") or "").lower()
+			       for kw in ("submit", "approval", "pending", "open"))
+		),
+		forward[0],
+	)
+
+	updated = apply_workflow(doc, preferred["action"])
+	return (updated.get("workflow_state") if updated else None) or doc.get("workflow_state")
 
 
 def _get_employee_for_user(email: str) -> dict[str, Any] | None:
