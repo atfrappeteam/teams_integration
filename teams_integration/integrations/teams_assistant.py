@@ -890,43 +890,30 @@ def _send_apply_leave_card(
 	]
 	selected_lt = default_leave_type if default_leave_type in assigned_types else choices[0]["value"]
 
-	balance_rows: list[dict[str, Any]] = [
+	table_rows: list[dict[str, Any]] = [
 		{
-			"type": "Container",
+			"type": "TableRow",
 			"style": "accent",
-			"bleed": False,
-			"items": [
-				{
-					"type": "ColumnSet",
-					"columns": [
-						{"type": "Column", "width": "stretch", "items": [{"type": "TextBlock", "text": "Leave Type", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
-						{"type": "Column", "width": "48px", "items": [{"type": "TextBlock", "text": "Alloc", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
-						{"type": "Column", "width": "48px", "items": [{"type": "TextBlock", "text": "Used", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
-						{"type": "Column", "width": "48px", "items": [{"type": "TextBlock", "text": "Bal", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
-					],
-				}
+			"cells": [
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Leave Type", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Alloc", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Used", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Bal", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
 			],
 		}
 	]
 	for idx, row in enumerate(balances):
 		bal_color = "Good" if row["remaining"] > 0 else "Attention"
 		used_color = "Warning" if row["taken"] > 0 else "Default"
-		balance_rows.append(
+		table_rows.append(
 			{
-				"type": "Container",
+				"type": "TableRow",
 				"style": "emphasis" if idx % 2 == 1 else "default",
-				"spacing": "None",
-				"separator": True,
-				"items": [
-					{
-						"type": "ColumnSet",
-						"columns": [
-							{"type": "Column", "width": "stretch", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": row["leave_type"], "size": "Small", "weight": "Bolder", "wrap": True}]},
-							{"type": "Column", "width": "48px", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['allocated']:g}", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
-							{"type": "Column", "width": "48px", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['taken']:g}", "size": "Small", "color": used_color, "isSubtle": row["taken"] <= 0, "horizontalAlignment": "Right"}]},
-							{"type": "Column", "width": "48px", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['remaining']:g}", "weight": "Bolder", "size": "Small", "color": bal_color, "horizontalAlignment": "Right"}]},
-						],
-					}
+				"cells": [
+					{"type": "TableCell", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": row["leave_type"], "size": "Small", "weight": "Bolder", "wrap": True}]},
+					{"type": "TableCell", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['allocated']:g}", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+					{"type": "TableCell", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['taken']:g}", "size": "Small", "color": used_color, "isSubtle": row["taken"] <= 0, "horizontalAlignment": "Right"}]},
+					{"type": "TableCell", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"{row['remaining']:g}", "weight": "Bolder", "size": "Small", "color": bal_color, "horizontalAlignment": "Right"}]},
 				],
 			}
 		)
@@ -937,7 +924,7 @@ def _send_apply_leave_card(
 	card = {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",
-		"version": "1.4",
+		"version": "1.5",
 		"body": [
 			{
 				"type": "Container",
@@ -962,9 +949,18 @@ def _send_apply_leave_card(
 				],
 			},
 			{
-				"type": "Container",
+				"type": "Table",
 				"spacing": "Medium",
-				"items": balance_rows,
+				"firstRowAsHeader": True,
+				"showGridLines": True,
+				"gridStyle": "accent",
+				"columns": [
+					{"width": 3},
+					{"width": 1},
+					{"width": 1},
+					{"width": 1},
+				],
+				"rows": table_rows,
 			},
 			{
 				"type": "Container",
