@@ -208,6 +208,15 @@ def render_print_format(doctype: str, name: str, print_format: str | None = None
 	set_link_titles(doc)
 
 	format_doc = get_print_format_doc(print_format, meta=doc.meta)
+	if format_doc and isinstance(getattr(format_doc, "format_data", None), str):
+		import json
+
+		try:
+			parsed = json.loads(format_doc.format_data)
+			if isinstance(parsed, list):
+				format_doc.format_data = [df for df in parsed if isinstance(df, dict)]
+		except Exception:
+			pass
 
 	with _rendering_without_permission():
 		html = get_rendered_template(

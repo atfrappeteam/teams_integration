@@ -108,6 +108,9 @@ def handle_text_message(
 		_send_help_reply(first_name, service_url, conversation_id, settings)
 		return
 
+	if _try_lookup_document_id(raw_text, resolved_email, service_url, conversation_id, settings):
+		return
+
 	if ("pending" in cleaned and "approval" in cleaned) or cleaned in ("approvals", "pending"):
 		_send_pending_approvals(resolved_email, service_url, conversation_id, settings)
 		return
@@ -128,11 +131,27 @@ def handle_text_message(
 		return
 
 	if "holiday" in cleaned:
-		_send_upcoming_holidays(resolved_email, service_url, conversation_id, settings)
+		_send_holidays_query(
+			raw_text=raw_text,
+			resolved_email=resolved_email,
+			target_date=target_date,
+			explicit_date=explicit_date,
+			service_url=service_url,
+			conversation_id=conversation_id,
+			settings=settings,
+		)
 		return
 
 	if "birthday" in cleaned:
-		_send_upcoming_birthdays(resolved_email, service_url, conversation_id, settings)
+		_send_birthdays_query(
+			raw_text=raw_text,
+			resolved_email=resolved_email,
+			target_date=target_date,
+			explicit_date=explicit_date,
+			service_url=service_url,
+			conversation_id=conversation_id,
+			settings=settings,
+		)
 		return
 
 	if "leave" in cleaned and any(k in cleaned for k in ("need", "apply", "want", "take", "request")):
@@ -198,6 +217,26 @@ def handle_text_message(
 		)
 		return
 
+	if any(k in cleaned for k in ("expense", "expenses", "claim", "claims")):
+		_handle_expense_query(raw_text, resolved_email, service_url, conversation_id, settings)
+		return
+
+	if any(k in cleaned for k in ("regularization", "regularize", "regularise")):
+		_handle_regularization_query(raw_text, resolved_email, service_url, conversation_id, settings)
+		return
+
+	if "shift" in cleaned:
+		_handle_shift_query(raw_text, resolved_email, service_url, conversation_id, settings)
+		return
+
+	if "interview" in cleaned:
+		_handle_interview_query(raw_text, resolved_email, target_date if explicit_date else None, service_url, conversation_id, settings)
+		return
+
+	if any(k in cleaned for k in ("salary", "payslip", "pay slip")):
+		_handle_salary_slip_query(raw_text, resolved_email, service_url, conversation_id, settings)
+		return
+
 	if "leave" in cleaned:
 		_handle_leave_status_query(
 			raw_text=raw_text,
@@ -209,13 +248,17 @@ def handle_text_message(
 		)
 		return
 
-	# Last fallback: if the user typed an employee's name, show their authorized profile/summary
+	# Check if the user typed an employee's name
 	target_emp, err = _find_target_employee(raw_text, resolved_email)
 	if err:
 		send_bot_text_reply(service_url, conversation_id, err, settings)
 		return
 	if target_emp and not _mentions_self(cleaned):
 		_send_employee_profile_card(target_emp, service_url, conversation_id, settings)
+		return
+
+	# Universal ERPNext search across words, alphabets, and numbers
+	if _universal_erpnext_search(raw_text, resolved_email, service_url, conversation_id, settings):
 		return
 
 	_send_help_reply(first_name, service_url, conversation_id, settings)
@@ -1528,7 +1571,45 @@ def _send_employee_profile_card(emp: dict[str, Any], service_url: str, conversat
 	_send_card(service_url, conversation_id, card, emp["employee_name"], settings)
 
 
-def _send_upcoming_holidays(resolved_email: str, service_url: str, conversation_id: str, settings) -> None:
+_MONTH_MAP = {
+	"jan": 1, "january": 1,
+	"feb": 2, "february": 2,
+	"mar": 3, "march": 3,
+	"apr": 4, "april": 4,
+	"may": 5,
+	"jun": 6, "june": 6,
+	"jul": 7, "july": 7,
+	"aug": 8, "august": 8,
+	"sep": 9, "sept": 9, "september": 9,
+	"oct": 10, "october": 10,
+	"nov": 11, "november": 11,
+	"dec": 12, "december": 12,
+}
+
+
+def _parse_target_month(raw_text: str) -> tuple[int, int, str] | None:
+	"""Return (month_num, year_num, month_label) if a month name appears in raw_text."""
+	cleaned = raw_text.lower()
+	month_names = "|".join(_MONTH_MAP.keys())
+	match = re.search(rf"\b({month_names})(?:\s+(\d{{4}}))?\b", cleaned)
+	if not match:
+		return None
+	mon_key, yr_str = match.groups()
+	month_num = _MONTH_MAP[mon_key]
+	year_num = int(yr_str) if yr_str else getdate(nowdate()).year
+	month_label = datetime(year_num, month_num, 1).strftime("%B")
+	return month_num, year_num, month_label
+
+
+def _send_holidays_query(
+	raw_text: str,
+	resolved_email: str,
+	target_date: str,
+	explicit_date: bool,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
 	emp = _get_employee_for_user(resolved_email)
 	holiday_list = (emp or {}).get("holiday_list")
 	if not holiday_list:
@@ -1540,16 +1621,50 @@ def _send_upcoming_holidays(resolved_email: str, service_url: str, conversation_
 		send_bot_text_reply(service_url, conversation_id, "No Holiday List is configured.", settings)
 		return
 
+	cleaned = raw_text.lower()
 	today = nowdate()
+	is_past = any(w in cleaned for w in ("previous", "last", "past", "earlier"))
+	month_info = _parse_target_month(raw_text)
+
+	filters: dict[str, Any] = {"parent": holiday_list, "weekly_off": 0}
+	order_by = "holiday_date asc"
+	limit = 15
+
+	if explicit_date:
+		filters["holiday_date"] = target_date
+		title = f"Holiday on {format_date(target_date)}"
+		empty_msg = f"No holiday found on {format_date(target_date)} in **{holiday_list}**."
+	elif month_info:
+		month_num, year_num, month_label = month_info
+		start_dt = f"{year_num}-{month_num:02d}-01"
+		if month_num == 12:
+			end_dt = f"{year_num}-12-31"
+		else:
+			end_dt = add_days(f"{year_num}-{month_num + 1:02d}-01", -1)
+		filters["holiday_date"] = ["between", [start_dt, end_dt]]
+		title = f"Holidays in {month_label} {year_num}"
+		empty_msg = f"No holidays found in {month_label} {year_num} in **{holiday_list}**."
+	elif is_past:
+		filters["holiday_date"] = ["<", today]
+		order_by = "holiday_date desc"
+		limit = 5
+		title = f"Previous Holidays ({holiday_list})"
+		empty_msg = f"No previous holidays found in **{holiday_list}**."
+	else:
+		filters["holiday_date"] = [">=", today]
+		limit = 8
+		title = f"Upcoming Holidays ({holiday_list})"
+		empty_msg = f"No upcoming holidays found in **{holiday_list}**."
+
 	holidays = frappe.get_all(
 		"Holiday",
-		filters={"parent": holiday_list, "holiday_date": [">=", today], "weekly_off": 0},
+		filters=filters,
 		fields=["holiday_date", "description"],
-		order_by="holiday_date asc",
-		limit=8,
+		order_by=order_by,
+		limit=limit,
 	)
 	if not holidays:
-		send_bot_text_reply(service_url, conversation_id, f"No upcoming holidays found in **{holiday_list}**.", settings)
+		send_bot_text_reply(service_url, conversation_id, empty_msg, settings)
 		return
 
 	facts = [
@@ -1561,14 +1676,22 @@ def _send_upcoming_holidays(resolved_email: str, service_url: str, conversation_
 		"type": "AdaptiveCard",
 		"version": "1.4",
 		"body": [
-			{"type": "TextBlock", "text": f"Upcoming Holidays ({holiday_list})", "weight": "Bolder", "size": "Medium"},
+			{"type": "TextBlock", "text": title, "weight": "Bolder", "size": "Medium"},
 			{"type": "FactSet", "facts": facts},
 		],
 	}
-	_send_card(service_url, conversation_id, card, "Upcoming Holidays", settings)
+	_send_card(service_url, conversation_id, card, title, settings)
 
 
-def _send_upcoming_birthdays(resolved_email: str, service_url: str, conversation_id: str, settings) -> None:
+def _send_birthdays_query(
+	raw_text: str,
+	resolved_email: str,
+	target_date: str,
+	explicit_date: bool,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
 	authorized_ids = _get_authorized_employee_ids(resolved_email)
 	emp_filters: dict[str, Any] = {"status": "Active", "date_of_birth": ["is", "set"]}
 	if authorized_ids is not None:
@@ -1582,32 +1705,482 @@ def _send_upcoming_birthdays(resolved_email: str, service_url: str, conversation
 		filters=emp_filters,
 		fields=["employee_name", "date_of_birth", "department"],
 	)
+	cleaned = raw_text.lower()
 	today = nowdate()
-	today_md = today[5:]
-	end_md = add_days(today, 30)[5:]
+	is_past = any(w in cleaned for w in ("previous", "last", "past", "earlier"))
+	month_info = _parse_target_month(raw_text)
 
-	upcoming = []
-	for m in members:
-		dob = str(m.date_of_birth)
-		dob_md = dob[5:]
-		in_window = (
-			today_md <= dob_md <= end_md
-			if today_md <= end_md
-			else (dob_md >= today_md or dob_md <= end_md)
-		)
-		if in_window:
-			upcoming.append((dob_md, m))
+	matched = []
+	if explicit_date:
+		target_md = target_date[5:]
+		header = f"Birthdays on {format_date(target_date)}"
+		empty_msg = f"No birthdays found on {format_date(target_date)}."
+		for m in members:
+			dob_md = str(m.date_of_birth)[5:]
+			if dob_md == target_md:
+				matched.append((dob_md, m))
+	elif month_info:
+		month_num, _, month_label = month_info
+		mon_prefix = f"{month_num:02d}-"
+		header = f"Birthdays in {month_label}"
+		empty_msg = f"No birthdays found in {month_label}."
+		for m in members:
+			dob_md = str(m.date_of_birth)[5:]
+			if dob_md.startswith(mon_prefix):
+				matched.append((dob_md, m))
+	elif is_past:
+		start_md = add_days(today, -30)[5:]
+		today_md = today[5:]
+		header = "Recent Birthdays (Last 30 Days)"
+		empty_msg = "No birthdays in the last 30 days."
+		for m in members:
+			dob_md = str(m.date_of_birth)[5:]
+			in_window = (
+				start_md <= dob_md < today_md
+				if start_md <= today_md
+				else (dob_md >= start_md or dob_md < today_md)
+			)
+			if in_window:
+				matched.append((dob_md, m))
+	else:
+		today_md = today[5:]
+		end_md = add_days(today, 30)[5:]
+		header = "Upcoming Birthdays (Next 30 Days)"
+		empty_msg = "No upcoming birthdays in the next 30 days."
+		for m in members:
+			dob_md = str(m.date_of_birth)[5:]
+			in_window = (
+				today_md <= dob_md <= end_md
+				if today_md <= end_md
+				else (dob_md >= today_md or dob_md <= end_md)
+			)
+			if in_window:
+				matched.append((dob_md, m))
 
-	if not upcoming:
-		send_bot_text_reply(service_url, conversation_id, "No upcoming birthdays in the next 30 days.", settings)
+	if not matched:
+		send_bot_text_reply(service_url, conversation_id, empty_msg, settings)
 		return
 
-	upcoming.sort(key=lambda item: item[0])
+	matched.sort(key=lambda item: item[0], reverse=is_past)
 	lines = "\n".join(
 		f"• **{m.employee_name}** — {format_date(m.date_of_birth)[:6]} ({m.department or '-'})"
-		for _, m in upcoming[:20]
+		for _, m in matched[:25]
 	)
-	send_bot_text_reply(service_url, conversation_id, f"**Upcoming Birthdays (Next 30 Days):**\n{lines}", settings)
+	send_bot_text_reply(service_url, conversation_id, f"**{header}:**\n{lines}", settings)
+
+
+def _try_lookup_document_id(
+	raw_text: str,
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> bool:
+	"""Detect an ERPNext document ID (e.g. HR-LAP-2026-00151) and show its authorized summary."""
+	doc_ids = re.findall(r"\b[A-Z]{2,}(?:-[A-Z0-9]+){1,4}\b", raw_text.upper())
+	if not doc_ids:
+		return False
+
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
+
+	searchable_doctypes = [
+		"Leave Application",
+		"Attendance Regularization",
+		"Expense Claim",
+		"Employee",
+		"Interview",
+		"Attendance",
+		"Salary Slip",
+	]
+
+	for doc_id in doc_ids:
+		for doctype in searchable_doctypes:
+			if not frappe.db.exists("DocType", doctype):
+				continue
+			if not frappe.db.exists(doctype, doc_id):
+				continue
+
+			doc = frappe.get_doc(doctype, doc_id)
+			emp_id = getattr(doc, "employee", None) or (doc.name if doctype == "Employee" else None)
+			if authorized_ids is not None and emp_id and emp_id not in authorized_ids:
+				send_bot_text_reply(
+					service_url,
+					conversation_id,
+					f"You don't have permission to view **{doc_id}**.",
+					settings,
+				)
+				return True
+
+			facts = [{"title": "Document", "value": f"{doctype} / {doc.name}"}]
+			if getattr(doc, "employee_name", None):
+				facts.append({"title": "Employee", "value": doc.employee_name})
+			if getattr(doc, "workflow_state", None) or getattr(doc, "status", None):
+				facts.append({"title": "Status", "value": str(getattr(doc, "workflow_state", None) or getattr(doc, "status", None))})
+			if getattr(doc, "leave_type", None):
+				facts.append({"title": "Leave Type", "value": doc.leave_type})
+			if getattr(doc, "from_date", None) and getattr(doc, "to_date", None):
+				facts.append({"title": "Dates", "value": f"{format_date(doc.from_date)} – {format_date(doc.to_date)}"})
+			elif getattr(doc, "attendance_date", None):
+				facts.append({"title": "Date", "value": format_date(doc.attendance_date)})
+			elif getattr(doc, "scheduled_on", None):
+				facts.append({"title": "Scheduled On", "value": format_date(doc.scheduled_on)})
+			if getattr(doc, "total_claimed_amount", None) is not None:
+				facts.append({"title": "Claimed Amount", "value": f"{flt(doc.total_claimed_amount):,.2f}"})
+			if getattr(doc, "department", None):
+				facts.append({"title": "Department", "value": doc.department})
+			if getattr(doc, "designation", None):
+				facts.append({"title": "Designation", "value": doc.designation})
+
+			slug = frappe.scrub(doctype).replace("_", "-")
+			card = {
+				"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+				"type": "AdaptiveCard",
+				"version": "1.4",
+				"body": [
+					{"type": "TextBlock", "text": f"{doctype}: {doc.name}", "weight": "Bolder", "size": "Medium"},
+					{"type": "FactSet", "facts": facts},
+				],
+				"actions": [
+					{
+						"type": "Action.OpenUrl",
+						"title": "Open in ERPNext",
+						"url": f"{base_url}/app/{slug}/{frappe.utils.quote(doc.name)}",
+					}
+				],
+			}
+			_send_card(service_url, conversation_id, card, f"{doctype}: {doc.name}", settings)
+			return True
+
+	return False
+
+
+def _resolve_query_employee(raw_text: str, resolved_email: str) -> tuple[dict[str, Any] | None, str | None]:
+	"""Resolve target employee from text, defaulting to the caller if none is mentioned."""
+	if _mentions_self(raw_text.lower()):
+		return _get_employee_for_user(resolved_email), None
+	target_emp, err = _find_target_employee(raw_text, resolved_email)
+	if err:
+		return None, err
+	return target_emp or _get_employee_for_user(resolved_email), None
+
+
+def _handle_expense_query(raw_text: str, resolved_email: str, service_url: str, conversation_id: str, settings) -> None:
+	target_emp, err = _resolve_query_employee(raw_text, resolved_email)
+	if err:
+		send_bot_text_reply(service_url, conversation_id, err, settings)
+		return
+	if not target_emp:
+		send_bot_text_reply(service_url, conversation_id, "Could not find an active Employee record.", settings)
+		return
+
+	claims = frappe.get_all(
+		"Expense Claim",
+		filters={"employee": target_emp["name"], "docstatus": ["<", 2]},
+		fields=["name", "posting_date", "total_claimed_amount", "approval_status", "status"],
+		order_by="posting_date desc",
+		limit=8,
+	)
+	if not claims:
+		send_bot_text_reply(service_url, conversation_id, f"No expense claims found for **{target_emp['employee_name']}**.", settings)
+		return
+
+	facts = [
+		{
+			"title": f"{c.name} ({c.status or c.approval_status})",
+			"value": f"{flt(c.total_claimed_amount):,.2f} • {format_date(c.posting_date)}",
+		}
+		for c in claims
+	]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": f"Expense Claims • {target_emp['employee_name']}", "weight": "Bolder", "size": "Medium"},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, f"Expense Claims for {target_emp['employee_name']}", settings)
+
+
+def _handle_regularization_query(raw_text: str, resolved_email: str, service_url: str, conversation_id: str, settings) -> None:
+	if not frappe.db.exists("DocType", "Attendance Regularization"):
+		send_bot_text_reply(service_url, conversation_id, "Attendance Regularization is not enabled on this site.", settings)
+		return
+
+	target_emp, err = _resolve_query_employee(raw_text, resolved_email)
+	if err:
+		send_bot_text_reply(service_url, conversation_id, err, settings)
+		return
+	if not target_emp:
+		send_bot_text_reply(service_url, conversation_id, "Could not find an active Employee record.", settings)
+		return
+
+	regs = frappe.get_all(
+		"Attendance Regularization",
+		filters={"employee": target_emp["name"], "docstatus": ["<", 2]},
+		fields=["name", "from_date", "to_date", "workflow_state", "docstatus"],
+		order_by="creation desc",
+		limit=8,
+	)
+	if not regs:
+		send_bot_text_reply(service_url, conversation_id, f"No attendance regularizations found for **{target_emp['employee_name']}**.", settings)
+		return
+
+	facts = [
+		{
+			"title": f"{r.name} ({r.workflow_state or ('Submitted' if r.docstatus == 1 else 'Draft')})",
+			"value": f"{format_date(r.from_date)} – {format_date(r.to_date)}",
+		}
+		for r in regs
+	]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": f"Attendance Regularization • {target_emp['employee_name']}", "weight": "Bolder", "size": "Medium"},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, f"Attendance Regularization for {target_emp['employee_name']}", settings)
+
+
+def _handle_shift_query(raw_text: str, resolved_email: str, service_url: str, conversation_id: str, settings) -> None:
+	target_emp, err = _resolve_query_employee(raw_text, resolved_email)
+	if err:
+		send_bot_text_reply(service_url, conversation_id, err, settings)
+		return
+	if not target_emp:
+		send_bot_text_reply(service_url, conversation_id, "Could not find an active Employee record.", settings)
+		return
+
+	today = nowdate()
+	shift_type = frappe.db.get_value(
+		"Shift Assignment",
+		{"employee": target_emp["name"], "docstatus": 1, "start_date": ["<=", today]},
+		"shift_type",
+		order_by="start_date desc",
+	) or frappe.db.get_value("Employee", target_emp["name"], "default_shift")
+
+	if not shift_type:
+		send_bot_text_reply(service_url, conversation_id, f"No shift assigned for **{target_emp['employee_name']}**.", settings)
+		return
+
+	shift_info = frappe.db.get_value("Shift Type", shift_type, ["start_time", "end_time"], as_dict=True)
+	timing = f" ({shift_info.start_time} – {shift_info.end_time})" if shift_info else ""
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		f"**{target_emp['employee_name']}** shift: **{shift_type}**{timing}",
+		settings,
+	)
+
+
+def _handle_interview_query(
+	raw_text: str,
+	resolved_email: str,
+	target_date: str | None,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	if not frappe.db.exists("DocType", "Interview"):
+		return
+	filters: dict[str, Any] = {"docstatus": ["<", 2]}
+	if target_date:
+		filters["scheduled_on"] = target_date
+	else:
+		filters["scheduled_on"] = [">=", nowdate()]
+
+	interviews = frappe.get_all(
+		"Interview",
+		filters=filters,
+		fields=["name", "job_applicant", "interview_round", "scheduled_on", "from_time", "status"],
+		order_by="scheduled_on asc",
+		limit=10,
+	)
+	if not interviews:
+		send_bot_text_reply(service_url, conversation_id, "No scheduled interviews found.", settings)
+		return
+
+	facts = [
+		{
+			"title": f"{i.job_applicant} ({i.interview_round or i.status})",
+			"value": f"{format_date(i.scheduled_on)} {str(i.from_time or '')[:5]} • {i.name}",
+		}
+		for i in interviews
+	]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": "Scheduled Interviews", "weight": "Bolder", "size": "Medium"},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, "Scheduled Interviews", settings)
+
+
+def _handle_salary_slip_query(raw_text: str, resolved_email: str, service_url: str, conversation_id: str, settings) -> None:
+	if not frappe.db.exists("DocType", "Salary Slip"):
+		return
+	emp = _get_employee_for_user(resolved_email)
+	if not emp:
+		send_bot_text_reply(service_url, conversation_id, "Could not find an active Employee record linked to your email.", settings)
+		return
+
+	slips = frappe.get_all(
+		"Salary Slip",
+		filters={"employee": emp["name"], "docstatus": 1},
+		fields=["name", "start_date", "end_date", "net_pay", "gross_pay"],
+		order_by="end_date desc",
+		limit=3,
+	)
+	if not slips:
+		send_bot_text_reply(service_url, conversation_id, f"No submitted salary slips found for **{emp['employee_name']}**.", settings)
+		return
+
+	facts = [
+		{
+			"title": f"{format_date(s.start_date)} – {format_date(s.end_date)}",
+			"value": f"Net Pay: {flt(s.net_pay):,.2f} (Gross: {flt(s.gross_pay):,.2f}) • {s.name}",
+		}
+		for s in slips
+	]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": f"Salary Slips • {emp['employee_name']}", "weight": "Bolder", "size": "Medium"},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, "Salary Slips", settings)
+
+
+def _universal_erpnext_search(
+	raw_text: str,
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> bool:
+	"""Search across ERPNext HR records by any word, alphabet, or numeric token."""
+	tokens = [
+		t for t in re.findall(r"[a-zA-Z0-9._@-]+", raw_text)
+		if t.lower() not in _STOP_WORDS and len(t) >= 2
+	]
+	if not tokens:
+		# Allow single alphanumeric characters if user typed a short code
+		tokens = [t for t in re.findall(r"[a-zA-Z0-9]+", raw_text) if t.lower() not in _STOP_WORDS]
+	if not tokens:
+		return False
+
+	query_term = " ".join(tokens[:4])
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	facts: list[dict[str, str]] = []
+
+	# 1. Search Employees (authorized)
+	emp_filters: dict[str, Any] = {"status": "Active"}
+	if authorized_ids is not None:
+		if not authorized_ids:
+			emp_filters = None
+		else:
+			emp_filters["name"] = ["in", authorized_ids]
+
+	if emp_filters is not None:
+		matched_emps = frappe.get_all(
+			"Employee",
+			filters=emp_filters,
+			or_filters=[
+				["name", "like", f"%{query_term}%"],
+				["employee_name", "like", f"%{query_term}%"],
+				["department", "like", f"%{query_term}%"],
+				["designation", "like", f"%{query_term}%"],
+				["cell_number", "like", f"%{query_term}%"],
+				["user_id", "like", f"%{query_term}%"],
+			],
+			fields=["name", "employee_name", "department", "designation"],
+			limit=8,
+		)
+		for e in matched_emps:
+			facts.append(
+				{
+					"title": f"Employee • {e.employee_name}",
+					"value": f"{e.designation or '-'} | {e.department or '-'} ({e.name})",
+				}
+			)
+
+	# 2. Search Leave Types
+	matched_lt = frappe.get_all("Leave Type", filters={"name": ["like", f"%{query_term}%"]}, pluck="name", limit=5)
+	for lt in matched_lt:
+		facts.append({"title": "Leave Type", "value": lt})
+
+	# 3. Search Leave Applications (authorized)
+	la_filters: dict[str, Any] = {"docstatus": ["<", 2]}
+	if authorized_ids is not None:
+		if not authorized_ids:
+			la_filters = None
+		else:
+			la_filters["employee"] = ["in", authorized_ids]
+
+	if la_filters is not None:
+		matched_la = frappe.get_all(
+			"Leave Application",
+			filters=la_filters,
+			or_filters=[
+				["name", "like", f"%{query_term}%"],
+				["employee_name", "like", f"%{query_term}%"],
+				["leave_type", "like", f"%{query_term}%"],
+				["status", "like", f"%{query_term}%"],
+				["description", "like", f"%{query_term}%"],
+			],
+			fields=["name", "employee_name", "leave_type", "status", "from_date", "to_date"],
+			order_by="creation desc",
+			limit=6,
+		)
+		for la in matched_la:
+			facts.append(
+				{
+					"title": f"Leave • {la.employee_name} ({la.status})",
+					"value": f"{la.leave_type}: {format_date(la.from_date)} – {format_date(la.to_date)} ({la.name})",
+				}
+			)
+
+	# 4. Search Holidays
+	matched_holidays = frappe.get_all(
+		"Holiday",
+		filters={"description": ["like", f"%{query_term}%"], "weekly_off": 0},
+		fields=["holiday_date", "description"],
+		order_by="holiday_date desc",
+		limit=5,
+	)
+	for h in matched_holidays:
+		facts.append(
+			{
+				"title": f"Holiday • {format_date(h.holiday_date)}",
+				"value": strip_html_tags(h.description or "Holiday").strip() or "Holiday",
+			}
+		)
+
+	if not facts:
+		return False
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": f"Search Results for \"{query_term}\"", "weight": "Bolder", "size": "Medium", "wrap": True},
+			{"type": "FactSet", "facts": facts[:15]},
+		],
+	}
+	_send_card(service_url, conversation_id, card, f"Search Results for {query_term}", settings)
+	return True
 
 
 def send_daily_management_summary() -> None:
