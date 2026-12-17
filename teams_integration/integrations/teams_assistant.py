@@ -15,6 +15,7 @@ from teams_integration.integrations.teams_bot import (
 	_get_user_first_name,
 	send_bot_card_to_conversation,
 	send_bot_text_reply,
+	update_bot_adaptive_card,
 )
 
 _STOP_WORDS = {
@@ -221,21 +222,49 @@ def handle_text_message(
 
 
 def _send_help_reply(first_name: str, service_url: str, conversation_id: str, settings) -> None:
-	send_bot_text_reply(
-		service_url,
-		conversation_id,
-		(
-			f"Hi {first_name}, here's what you can ask me:\n"
-			"• **Leave Balance**: \"My leave balance\", \"Show Rahul Casual Leave balance\"\n"
-			"• **Apply Leave**: \"I need leave tomorrow\", \"Apply Earned Leave on 20 Dec\"\n"
-			"• **Team Leave & Availability**: \"Who is on leave today?\", \"Who is available tomorrow?\"\n"
-			"• **Approvals**: \"Any pending approvals?\"\n"
-			"• **Attendance**: \"Who is present today?\", \"Rahul attendance today\"\n"
-			"• **Team & Directory**: \"My team\", \"Rahul's manager\", \"Rahul email\"\n"
-			"• **Holidays & Birthdays**: \"Upcoming holidays\", \"Upcoming birthdays\""
-		),
-		settings,
-	)
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{
+				"type": "TextBlock",
+				"text": f"Hi {first_name}, I couldn't find an answer for that.",
+				"weight": "Bolder",
+				"wrap": True,
+			},
+			{
+				"type": "TextBlock",
+				"text": "You can use one of the quick actions below or ask about leave balance, leave requests, approvals, attendance, team availability, or holidays.",
+				"isSubtle": True,
+				"wrap": True,
+				"spacing": "Small",
+			},
+		],
+		"actions": [
+			{
+				"type": "Action.Submit",
+				"title": "Pending Approvals",
+				"data": {"action": "quick_query", "query": "pending_approvals"},
+			},
+			{
+				"type": "Action.Submit",
+				"title": "My Leave Balance",
+				"data": {"action": "quick_query", "query": "leave_balance"},
+			},
+			{
+				"type": "Action.Submit",
+				"title": "Apply Leave",
+				"data": {"action": "quick_query", "query": "apply_leave"},
+			},
+			{
+				"type": "Action.Submit",
+				"title": "Team Availability",
+				"data": {"action": "quick_query", "query": "team_availability"},
+			},
+		],
+	}
+	_send_card(service_url, conversation_id, card, "How can I help?", settings)
 
 
 def _mentions_self(cleaned_text: str) -> bool:
@@ -455,6 +484,7 @@ def handle_submit_leave_request(
 	service_url: str,
 	conversation_id: str,
 	settings,
+	reply_to_id: str | None = None,
 ) -> None:
 	"""Create a Leave Application from the Teams Apply Leave Adaptive Card."""
 	employee = _get_employee_for_user(resolved_email)
@@ -535,12 +565,91 @@ def handle_submit_leave_request(
 		frappe.set_user(original_user)
 
 	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
+	if reply_to_id:
+		_lock_submitted_leave_card(
+			employee=employee,
+			leave_name=created_name,
+			leave_type=leave_type,
+			from_date=from_date,
+			to_date=to_date,
+			reason=reason or "Applied via Microsoft Teams",
+			status_label=workflow_state or "Open",
+			service_url=service_url,
+			conversation_id=conversation_id,
+			reply_to_id=reply_to_id,
+			settings=settings,
+		)
 	send_bot_text_reply(
 		service_url,
 		conversation_id,
 		f"Leave request **{created_name}** ({leave_type}: {format_date(from_date)} to {format_date(to_date)}) has been submitted{state_suffix}.",
 		settings,
 	)
+
+
+def _lock_submitted_leave_card(
+	*,
+	employee: dict[str, Any],
+	leave_name: str,
+	leave_type: str,
+	from_date: str,
+	to_date: str,
+	reason: str,
+	status_label: str,
+	service_url: str,
+	conversation_id: str,
+	reply_to_id: str,
+	settings,
+) -> None:
+	"""Replace the Apply for Leave card with a read-only summary so it cannot be re-submitted."""
+	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
+	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.5",
+		"body": [
+			{
+				"type": "Container",
+				"style": "good",
+				"bleed": True,
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": "Leave Request Submitted",
+						"weight": "Bolder",
+						"size": "Large",
+						"color": "Good",
+					},
+					{
+						"type": "TextBlock",
+						"text": subtitle_text,
+						"isSubtle": True,
+						"spacing": "None",
+						"size": "Small",
+						"wrap": True,
+					},
+				],
+			},
+			{
+				"type": "FactSet",
+				"spacing": "Medium",
+				"separator": True,
+				"facts": [
+					{"title": "Request ID:", "value": leave_name},
+					{"title": "Status:", "value": status_label},
+					{"title": "Leave Type:", "value": leave_type},
+					{"title": "From Date:", "value": format_date(from_date)},
+					{"title": "To Date:", "value": format_date(to_date)},
+					{"title": "Reason:", "value": reason},
+				],
+			},
+		],
+	}
+	try:
+		update_bot_adaptive_card(service_url, conversation_id, reply_to_id, card, settings)
+	except Exception:
+		frappe.log_error(title="Teams Lock Apply Leave Card Warning", message=frappe.get_traceback())
 
 
 def _auto_submit_leave_workflow(doc) -> str | None:
