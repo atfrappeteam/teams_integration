@@ -40,7 +40,7 @@ doc_events = {
 
 scheduler_events = {
 	"cron": {
-		"0 9 * * *": [
+		"30 10 * * *": [
 			"teams_integration.integrations.teams_assistant.send_daily_management_summary",
 		],
 	},
