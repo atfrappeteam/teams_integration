@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4F58C9"/>
+      <stop offset="100%" stop-color="#333A8F"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="40" fill="url(#bgGrad)"/>
+  <!-- Back chat bubble -->
+  <rect x="44" y="42" width="84" height="68" rx="18" fill="#FFFFFF" fill-opacity="0.22"/>
+  <!-- Front chat bubble -->
+  <path d="M56 64 C56 54.059 64.059 46 74 46 H134 C143.941 46 152 54.059 152 64 V112 C152 121.941 143.941 130 134 130 H96 L72 148 V130 H74 C64.059 130 56 121.941 56 112 Z" fill="#FFFFFF"/>
+  <!-- Stylized T / sync mark inside bubble -->
+  <rect x="78" y="68" width="52" height="12" rx="6" fill="url(#bgGrad)"/>
+  <rect x="98" y="68" width="12" height="44" rx="6" fill="url(#bgGrad)"/>
+  <!-- Connection dot -->
+  <circle cx="136" cy="128" r="14" fill="url(#accentGrad)" stroke="#333A8F" stroke-width="5"/>
+</svg>
