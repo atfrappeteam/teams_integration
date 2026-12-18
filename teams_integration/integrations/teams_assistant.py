@@ -1745,13 +1745,15 @@ def _handle_attendance_query(
 	date_label = format_date(target_date)
 
 	target_emp = None
-	if not _mentions_self(cleaned) and not any(w in cleaned for w in ("who", "team", "all", "summary", "everyone")):
-		target_emp, err = _find_target_employee(raw_text, resolved_email)
-		if err:
-			send_bot_text_reply(service_url, conversation_id, err, settings)
-			return
-	elif _mentions_self(cleaned):
-		target_emp = _get_employee_for_user(resolved_email)
+	is_team_query = any(w in cleaned for w in ("who", "team", "all", "summary", "everyone"))
+	if not is_team_query:
+		if _mentions_self(cleaned):
+			target_emp = _get_employee_for_user(resolved_email)
+		else:
+			target_emp, err = _find_target_employee(raw_text, resolved_email)
+			if err:
+				send_bot_text_reply(service_url, conversation_id, err, settings)
+				return
 
 	if target_emp:
 		att = frappe.db.get_value(
