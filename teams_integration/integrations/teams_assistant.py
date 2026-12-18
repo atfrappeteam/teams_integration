@@ -1756,7 +1756,7 @@ def _handle_attendance_query(
 	if target_emp:
 		att = frappe.db.get_value(
 			"Attendance",
-			{"employee": target_emp["name"], "attendance_date": target_date, "docstatus": 1},
+			{"employee": target_emp["name"], "attendance_date": target_date, "docstatus": ["<", 2]},
 			["status", "in_time", "out_time", "working_hours"],
 			as_dict=True,
 		)
@@ -1764,15 +1764,15 @@ def _handle_attendance_query(
 			send_bot_text_reply(
 				service_url,
 				conversation_id,
-				f"No submitted attendance record found for **{target_emp['employee_name']}** on {date_label}.",
+				f"No attendance record found for **{target_emp['employee_name']}** on {date_label}.",
 				settings,
 			)
 			return
-		hours = f" ({flt(att.working_hours):g} hrs)" if att.get("working_hours") else ""
+		working_hrs = f"{flt(att.working_hours):g} hrs" if att.get("working_hours") is not None else "0 hrs"
 		send_bot_text_reply(
 			service_url,
 			conversation_id,
-			f"**{target_emp['employee_name']}** on {date_label}: **{att.status}**{hours}",
+			f"**{target_emp['employee_name']}** on {date_label}:\n• **Status:** {att.status}\n• **Working Hours:** {working_hrs}",
 			settings,
 		)
 		return
