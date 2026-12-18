@@ -294,6 +294,10 @@ def handle_text_message(
 		_send_employee_profile_card(target_emp, service_url, conversation_id, settings)
 		return
 
+	# Check if the user asked for a specific Designation or Department (e.g. "show me Functional Consultant")
+	if _try_handle_designation_or_department_query(raw_text, resolved_email, service_url, conversation_id, settings):
+		return
+
 	# Universal ERPNext search across words, alphabets, and numbers
 	if _universal_erpnext_search(raw_text, resolved_email, service_url, conversation_id, settings):
 		return
@@ -1774,7 +1778,7 @@ def _handle_attendance_query(
 		return
 
 	authorized_ids = _get_authorized_employee_ids(resolved_email)
-	att_filters: dict[str, Any] = {"attendance_date": target_date, "docstatus": 1}
+	att_filters: dict[str, Any] = {"attendance_date": target_date, "docstatus": ["<", 2]}
 	if authorized_ids is not None:
 		if not authorized_ids:
 			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
@@ -1784,17 +1788,17 @@ def _handle_attendance_query(
 	records = frappe.get_all(
 		"Attendance",
 		filters=att_filters,
-		fields=["employee_name", "status"],
+		fields=["employee_name", "status", "in_time"],
 		order_by="employee_name asc",
 		limit=100,
 	)
 	if not records:
-		send_bot_text_reply(service_url, conversation_id, f"No submitted attendance records found for {date_label}.", settings)
+		send_bot_text_reply(service_url, conversation_id, f"No attendance records found for {date_label}.", settings)
 		return
 
-	present_list = [r.employee_name for r in records if r.status == "Present"]
+	present_list = [r.employee_name for r in records if r.get("in_time")]
 	wfh_list = [r.employee_name for r in records if r.status == "Work From Home"]
-	absent_list = [r.employee_name for r in records if r.status in ("Absent", "On Leave")]
+	absent_list = [r.employee_name for r in records if r.status in ("Absent", "On Leave") and not r.get("in_time")]
 
 	if "who" in cleaned and "present" in cleaned or cleaned.strip() in ("present", "present today"):
 		names = "\n".join(f"• {name}" for name in present_list[:30]) or "No one marked Present yet."
@@ -2729,6 +2733,79 @@ def _handle_salary_slip_query(raw_text: str, resolved_email: str, service_url: s
 		],
 	}
 	_send_card(service_url, conversation_id, card, "Salary Slips", settings)
+
+
+def _try_handle_designation_or_department_query(
+	raw_text: str,
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> bool:
+	"""Match a Designation or Department name in raw_text and list matching authorized employees."""
+	cleaned = raw_text.lower()
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+
+	designations = frappe.get_all("Designation", pluck="name") or []
+	matched_designation = next(
+		(d for d in sorted(designations, key=len, reverse=True) if d.lower() in cleaned),
+		None,
+	)
+
+	departments = frappe.get_all("Department", pluck="name") or []
+	matched_department = None
+	if not matched_designation:
+		matched_department = next(
+			(d for d in sorted(departments, key=len, reverse=True) if d.lower() in cleaned),
+			None,
+		)
+
+	if not (matched_designation or matched_department):
+		return False
+
+	emp_filters: dict[str, Any] = {"status": "Active"}
+	if matched_designation:
+		emp_filters["designation"] = matched_designation
+		title = f"{matched_designation}s"
+	else:
+		emp_filters["department"] = matched_department
+		title = f"Department • {matched_department}"
+
+	if authorized_ids is not None:
+		if not authorized_ids:
+			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+			return True
+		emp_filters["name"] = ["in", authorized_ids]
+
+	emps = frappe.get_all(
+		"Employee",
+		filters=emp_filters,
+		fields=["name", "employee_name", "designation", "department", "user_id"],
+		order_by="employee_name asc",
+		limit=30,
+	)
+	if not emps:
+		send_bot_text_reply(service_url, conversation_id, f"No active employees found for **{matched_designation or matched_department}** in your team.", settings)
+		return True
+
+	facts = [
+		{
+			"title": f"{e.employee_name} ({e.name})",
+			"value": f"{e.designation or '-'} | {e.department or '-'}",
+		}
+		for e in emps
+	]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": f"{title} ({len(emps)})", "weight": "Bolder", "size": "Medium"},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, title, settings)
+	return True
 
 
 def _universal_erpnext_search(
