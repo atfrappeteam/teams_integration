@@ -1768,7 +1768,15 @@ def _handle_attendance_query(
 				settings,
 			)
 			return
-		working_hrs = f"{flt(att.working_hours):g} hrs" if att.get("working_hours") is not None else "0 hrs"
+		hrs_val = flt(att.get("working_hours"))
+		if not hrs_val and att.get("in_time") and att.get("out_time"):
+			try:
+				hrs_val = flt(frappe.utils.time_diff_in_hours(att.out_time, att.in_time))
+			except Exception:
+				hrs_val = 0.0
+		total_mins = max(int(round(hrs_val * 60)), 0)
+		hh, mm = divmod(total_mins, 60)
+		working_hrs = f"{hh:02d}:{mm:02d} hrs"
 		send_bot_text_reply(
 			service_url,
 			conversation_id,
