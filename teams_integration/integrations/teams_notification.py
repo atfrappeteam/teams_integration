@@ -783,7 +783,7 @@ def notify_creator_of_decision(doc, *, action: str, action_by: str, status: str 
 		doc_url = f"{base_url}/app/{slug}/{frappe.utils.quote(name)}"
 		actor_name = get_fullname(action_by) if action_by else action_by
 		facts = [
-			{"title": "Document:", "value": f"{doctype} / {name}"},
+			{"title": "Request ID:", "value": f"{doctype} / {name}"},
 			{"title": "Status:", "value": str(status_label)},
 			{"title": "Action By:", "value": actor_name or "-"},
 		]
@@ -809,8 +809,9 @@ def notify_creator_of_decision(doc, *, action: str, action_by: str, status: str 
 		elif doctype == "Attendance Regularization":
 			if getattr(doc, "from_date", None):
 				facts.append({"title": "From Date:", "value": frappe.utils.format_date(doc.from_date)})
-			if getattr(doc, "to_date", None):
-				facts.append({"title": "To Date:", "value": frappe.utils.format_date(doc.to_date)})
+			reg_to_date = getattr(doc, "to_date", None) or getattr(doc, "date", None)
+			if reg_to_date:
+				facts.append({"title": "To Date:", "value": frappe.utils.format_date(reg_to_date)})
 			if getattr(doc, "shift", None):
 				facts.append({"title": "Shift:", "value": doc.shift})
 			reason_val = getattr(doc, "reason", None) or getattr(doc, "description", None)

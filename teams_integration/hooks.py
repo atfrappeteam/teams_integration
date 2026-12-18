@@ -4,6 +4,16 @@ app_publisher = "Assimilate Technologies Pvt Ltd"
 app_description = "Team Integration"
 app_email = "info@assimilatetechnologies.com"
 app_license = "mit"
+app_logo_url = "/assets/teams_integration/images/team-integration-logo.svg"
+
+add_to_apps_screen = [
+	{
+		"name": "teams_integration",
+		"logo": "/assets/teams_integration/images/team-integration-logo.svg",
+		"title": "Team integration",
+		"route": "/app/teams-integration-settings",
+	}
+]
 
 required_apps = ["hrms"]
 
@@ -40,7 +50,7 @@ doc_events = {
 
 scheduler_events = {
 	"cron": {
-		"0 9 * * *": [
+		"30 10 * * *": [
 			"teams_integration.integrations.teams_assistant.send_daily_management_summary",
 		],
 	},

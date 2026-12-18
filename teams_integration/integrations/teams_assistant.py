@@ -145,6 +145,9 @@ def handle_text_message(
 		return
 
 	if "birthday" in cleaned:
+		if any(w in cleaned for w in ("wish", "wishes", "greet", "congratulate", "send")):
+			_handle_birthday_wish(raw_text, resolved_email, service_url, conversation_id, settings, sender)
+			return
 		_send_birthdays_query(
 			raw_text=raw_text,
 			resolved_email=resolved_email,
@@ -179,7 +182,18 @@ def handle_text_message(
 		)
 		return
 
-	if "on leave" in cleaned or "absent" in cleaned or ("who" in cleaned and "leave" in cleaned):
+	if any(k in cleaned for k in ("checkin", "check-in", "check in")):
+		_handle_checkin_query(
+			raw_text=raw_text,
+			resolved_email=resolved_email,
+			target_date=target_date,
+			service_url=service_url,
+			conversation_id=conversation_id,
+			settings=settings,
+		)
+		return
+
+	if "on leave" in cleaned or ("who" in cleaned and "leave" in cleaned):
 		_send_who_is_on_leave(resolved_email, target_date, service_url, conversation_id, settings)
 		return
 
@@ -219,7 +233,7 @@ def handle_text_message(
 		_handle_regularization_query(raw_text, resolved_email, service_url, conversation_id, settings)
 		return
 
-	if "attendance" in cleaned or "present" in cleaned or "checked in" in cleaned:
+	if "attendance" in cleaned or "present" in cleaned or "absent" in cleaned or "checked in" in cleaned:
 		_handle_attendance_query(
 			raw_text=raw_text,
 			resolved_email=resolved_email,
@@ -278,6 +292,10 @@ def handle_text_message(
 		return
 	if target_emp and not _mentions_self(cleaned):
 		_send_employee_profile_card(target_emp, service_url, conversation_id, settings)
+		return
+
+	# Check if the user asked for a specific Designation or Department (e.g. "show me Functional Consultant")
+	if _try_handle_designation_or_department_query(raw_text, resolved_email, service_url, conversation_id, settings):
 		return
 
 	# Universal ERPNext search across words, alphabets, and numbers
@@ -1738,7 +1756,7 @@ def _handle_attendance_query(
 	if target_emp:
 		att = frappe.db.get_value(
 			"Attendance",
-			{"employee": target_emp["name"], "attendance_date": target_date, "docstatus": 1},
+			{"employee": target_emp["name"], "attendance_date": target_date, "docstatus": ["<", 2]},
 			["status", "in_time", "out_time", "working_hours"],
 			as_dict=True,
 		)
@@ -1746,21 +1764,21 @@ def _handle_attendance_query(
 			send_bot_text_reply(
 				service_url,
 				conversation_id,
-				f"No submitted attendance record found for **{target_emp['employee_name']}** on {date_label}.",
+				f"No attendance record found for **{target_emp['employee_name']}** on {date_label}.",
 				settings,
 			)
 			return
-		hours = f" ({flt(att.working_hours):g} hrs)" if att.get("working_hours") else ""
+		working_hrs = f"{flt(att.working_hours):g} hrs" if att.get("working_hours") is not None else "0 hrs"
 		send_bot_text_reply(
 			service_url,
 			conversation_id,
-			f"**{target_emp['employee_name']}** on {date_label}: **{att.status}**{hours}",
+			f"**{target_emp['employee_name']}** on {date_label}:\n• **Status:** {att.status}\n• **Working Hours:** {working_hrs}",
 			settings,
 		)
 		return
 
 	authorized_ids = _get_authorized_employee_ids(resolved_email)
-	att_filters: dict[str, Any] = {"attendance_date": target_date, "docstatus": 1}
+	att_filters: dict[str, Any] = {"attendance_date": target_date, "docstatus": ["<", 2]}
 	if authorized_ids is not None:
 		if not authorized_ids:
 			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
@@ -1770,21 +1788,27 @@ def _handle_attendance_query(
 	records = frappe.get_all(
 		"Attendance",
 		filters=att_filters,
-		fields=["employee_name", "status"],
+		fields=["employee_name", "status", "in_time"],
 		order_by="employee_name asc",
 		limit=100,
 	)
 	if not records:
-		send_bot_text_reply(service_url, conversation_id, f"No submitted attendance records found for {date_label}.", settings)
+		send_bot_text_reply(service_url, conversation_id, f"No attendance records found for {date_label}.", settings)
 		return
 
-	present_list = [r.employee_name for r in records if r.status == "Present"]
+	present_list = [r.employee_name for r in records if r.get("in_time")]
 	wfh_list = [r.employee_name for r in records if r.status == "Work From Home"]
-	absent_list = [r.employee_name for r in records if r.status in ("Absent", "On Leave")]
+	absent_list = [r.employee_name for r in records if r.status in ("Absent", "On Leave") and not r.get("in_time")]
 
-	if "who" in cleaned and "present" in cleaned:
+	if "who" in cleaned and "present" in cleaned or cleaned.strip() in ("present", "present today"):
 		names = "\n".join(f"• {name}" for name in present_list[:30]) or "No one marked Present yet."
 		send_bot_text_reply(service_url, conversation_id, f"**Present ({date_label} — {len(present_list)}):**\n{names}", settings)
+		return
+
+	if "absent" in cleaned:
+		only_absent = [r.employee_name for r in records if r.status == "Absent"]
+		names = "\n".join(f"• {name}" for name in only_absent[:30]) or "No one marked Absent."
+		send_bot_text_reply(service_url, conversation_id, f"**Absent ({date_label} — {len(only_absent)}):**\n{names}", settings)
 		return
 
 	facts = [
@@ -1891,16 +1915,55 @@ def _send_team_roster(resolved_email: str, service_url: str, conversation_id: st
 		send_bot_text_reply(service_url, conversation_id, "No active employees found.", settings)
 		return
 
-	lines = "\n".join(
-		f"• **{m.employee_name}** ({m.designation or m.department or m.name})"
-		for m in members
-	)
-	send_bot_text_reply(
-		service_url,
-		conversation_id,
-		f"**Team Members ({len(members)}):**\n{lines}",
-		settings,
-	)
+	# Build Adaptive Card with Table for team roster
+	rows = [
+		{
+			"type": "TableRow",
+			"cells": [
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Name", "weight": "Bolder", "wrap": True}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Designation", "weight": "Bolder", "wrap": True}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Department", "weight": "Bolder", "wrap": True}]},
+			],
+		}
+	]
+
+	for m in members:
+		rows.append(
+			{
+				"type": "TableRow",
+				"cells": [
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": m.employee_name, "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": m.designation or "-", "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": m.department or "-", "wrap": True}]},
+				],
+			}
+		)
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"msteams": {"width": "Full"},
+		"body": [
+			{
+				"type": "TextBlock",
+				"text": f"Team Members ({len(members)})",
+				"weight": "Bolder",
+				"size": "Medium",
+			},
+			{
+				"type": "Table",
+				"columns": [
+					{"width": "stretch"},
+					{"width": "stretch"},
+					{"width": "stretch"},
+				],
+				"rows": rows,
+			},
+		],
+	}
+
+	_send_card(service_url, conversation_id, card, f"Team Members ({len(members)})", settings)
 
 
 def _handle_employee_info_query(
@@ -2149,6 +2212,213 @@ def _send_birthdays_query(
 		for _, m in matched[:25]
 	)
 	send_bot_text_reply(service_url, conversation_id, f"**{header}:**\n{lines}", settings)
+
+
+def _handle_checkin_query(
+	raw_text: str,
+	resolved_email: str,
+	target_date: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	"""Show Employee Checkin records for target_date (for a specific employee or authorized team)."""
+	cleaned = raw_text.lower()
+	date_label = format_date(target_date)
+	day_start = f"{target_date} 00:00:00"
+	day_end = f"{target_date} 23:59:59"
+
+	target_emp = None
+	if _mentions_self(cleaned):
+		target_emp = _get_employee_for_user(resolved_email)
+	elif not any(w in cleaned for w in ("who", "team", "all", "today", "todays", "today's", "list")):
+		target_emp, err = _find_target_employee(raw_text, resolved_email)
+		if err:
+			send_bot_text_reply(service_url, conversation_id, err, settings)
+			return
+
+	filters: dict[str, Any] = {"time": ["between", [day_start, day_end]]}
+	if target_emp:
+		filters["employee"] = target_emp["name"]
+		title = f"Check-ins • {target_emp['employee_name']} ({date_label})"
+	else:
+		authorized_ids = _get_authorized_employee_ids(resolved_email)
+		if authorized_ids is not None:
+			if not authorized_ids:
+				send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+				return
+			filters["employee"] = ["in", authorized_ids]
+		title = f"Employee Check-ins ({date_label})"
+
+	checkins = frappe.get_all(
+		"Employee Checkin",
+		filters=filters,
+		fields=["employee_name", "log_type", "time"],
+		order_by="time desc",
+		limit=25,
+	)
+	if not checkins:
+		send_bot_text_reply(service_url, conversation_id, f"No check-in records found for {date_label}.", settings)
+		return
+
+	facts = [
+		{
+			"title": f"{c.employee_name} ({c.log_type or 'IN'})",
+			"value": str(c.time)[11:16] if c.time else "-",
+		}
+		for c in checkins
+	]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"body": [
+			{"type": "TextBlock", "text": title, "weight": "Bolder", "size": "Medium"},
+			{"type": "FactSet", "facts": facts},
+		],
+	}
+	_send_card(service_url, conversation_id, card, title, settings)
+
+
+def _handle_birthday_wish(
+	raw_text: str,
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	sender: dict[str, Any] | None = None,
+) -> None:
+	"""Send a festive birthday wish Adaptive Card to a colleague in Microsoft Teams."""
+	cleaned = re.sub(r"\b(birthday|wish|wishes|happy|send|to|for|greet|congratulate)\b", " ", raw_text.lower())
+	tokens = [t for t in re.findall(r"[a-z0-9]+", cleaned) if t not in _STOP_WORDS and len(t) >= 2]
+	if not tokens:
+		send_bot_text_reply(service_url, conversation_id, "Please mention the employee's name to send a birthday wish.", settings)
+		return
+
+	all_emps = frappe.get_all(
+		"Employee",
+		filters={"status": "Active"},
+		fields=["name", "employee_name", "user_id", "department"],
+	)
+	token_set = set(tokens)
+	matches = []
+	for emp in all_emps:
+		parts = [p for p in re.findall(r"[a-z0-9]+", (emp.employee_name or "").lower()) if len(p) >= 2]
+		if any(p in token_set for p in parts):
+			matches.append(emp)
+
+	if not matches:
+		send_bot_text_reply(service_url, conversation_id, "Could not find an active employee matching that name.", settings)
+		return
+
+	target = matches[0]
+	target_email = (target.get("user_id") or "").strip().lower()
+	if not target_email:
+		send_bot_text_reply(service_url, conversation_id, f"**{target.employee_name}** does not have a linked Teams user email.", settings)
+		return
+
+	sender_name = frappe.db.get_value("User", resolved_email, "full_name") or ((sender or {}).get("name") or "Your Team")
+	first_name = (target.employee_name or "there").split()[0]
+
+	from teams_integration.integrations.teams_bot import send_bot_adaptive_card
+
+	wish_card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.5",
+		"body": [
+			{
+				"type": "Container",
+				"style": "accent",
+				"bleed": True,
+				"items": [
+					{
+						"type": "ColumnSet",
+						"columns": [
+							{
+								"type": "Column",
+								"width": "stretch",
+								"items": [
+									{
+										"type": "TextBlock",
+										"text": f"🎂 Happy Birthday, {first_name}!",
+										"weight": "Bolder",
+										"size": "ExtraLarge",
+										"color": "Accent",
+										"wrap": True,
+									},
+									{
+										"type": "TextBlock",
+										"text": f"Warmest wishes from {sender_name}",
+										"isSubtle": True,
+										"spacing": "None",
+										"size": "Small",
+										"wrap": True,
+									},
+								],
+							},
+							{
+								"type": "Column",
+								"width": "auto",
+								"verticalContentAlignment": "Center",
+								"items": [
+									{
+										"type": "TextBlock",
+										"text": "🎉🥳",
+										"size": "ExtraLarge",
+									}
+								],
+							},
+						],
+					}
+				],
+			},
+			{
+				"type": "Container",
+				"style": "emphasis",
+				"spacing": "Medium",
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": "Wishing you a fantastic birthday and a wonderful year ahead filled with good health, happiness, and success!",
+						"wrap": True,
+						"size": "Medium",
+					}
+				],
+			},
+			{
+				"type": "FactSet",
+				"spacing": "Medium",
+				"separator": True,
+				"facts": [
+					{"title": "From:", "value": sender_name},
+					{"title": "Department:", "value": target.get("department") or "-"},
+					{"title": "Date:", "value": format_date(nowdate())},
+				],
+			},
+		],
+	}
+	try:
+		send_bot_adaptive_card(
+			target_email,
+			wish_card,
+			settings,
+			summary_text=f"🎂 Happy Birthday, {first_name}!",
+		)
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"🎂 Birthday wish card sent to **{target.employee_name}** on Microsoft Teams!",
+			settings,
+		)
+	except Exception as exc:
+		frappe.log_error(title="Teams Birthday Wish Error", message=frappe.get_traceback())
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Could not send birthday wish to {target.employee_name}: {exc}",
+			settings,
+		)
 
 
 def _try_lookup_document_id(
@@ -2504,6 +2774,110 @@ def _handle_salary_slip_query(raw_text: str, resolved_email: str, service_url: s
 	_send_card(service_url, conversation_id, card, "Salary Slips", settings)
 
 
+def _try_handle_designation_or_department_query(
+	raw_text: str,
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> bool:
+	"""Match a Designation or Department name in raw_text and list matching authorized employees."""
+	cleaned = raw_text.lower()
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+
+	designations = frappe.get_all("Designation", pluck="name") or []
+	matched_designation = next(
+		(d for d in sorted(designations, key=len, reverse=True) if d.lower() in cleaned),
+		None,
+	)
+
+	departments = frappe.get_all("Department", pluck="name") or []
+	matched_department = None
+	if not matched_designation:
+		matched_department = next(
+			(d for d in sorted(departments, key=len, reverse=True) if d.lower() in cleaned),
+			None,
+		)
+
+	if not (matched_designation or matched_department):
+		return False
+
+	emp_filters: dict[str, Any] = {"status": "Active"}
+	if matched_designation:
+		emp_filters["designation"] = matched_designation
+		title = f"{matched_designation}s"
+	else:
+		emp_filters["department"] = matched_department
+		title = f"Department • {matched_department}"
+
+	if authorized_ids is not None:
+		if not authorized_ids:
+			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+			return True
+		emp_filters["name"] = ["in", authorized_ids]
+
+	emps = frappe.get_all(
+		"Employee",
+		filters=emp_filters,
+		fields=["name", "employee_name", "designation", "department", "user_id"],
+		order_by="employee_name asc",
+		limit=30,
+	)
+	if not emps:
+		send_bot_text_reply(service_url, conversation_id, f"No active employees found for **{matched_designation or matched_department}** in your team.", settings)
+		return True
+
+	# Build Adaptive Card with Table for employee list
+	rows = [
+		{
+			"type": "TableRow",
+			"cells": [
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Name", "weight": "Bolder", "wrap": True}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Designation", "weight": "Bolder", "wrap": True}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Department", "weight": "Bolder", "wrap": True}]},
+			],
+		}
+	]
+
+	for e in emps:
+		rows.append(
+			{
+				"type": "TableRow",
+				"cells": [
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": e.employee_name, "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": e.designation or "-", "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": e.department or "-", "wrap": True}]},
+				],
+			}
+		)
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"msteams": {"width": "Full"},
+		"body": [
+			{
+				"type": "TextBlock",
+				"text": f"{title} ({len(emps)})",
+				"weight": "Bolder",
+				"size": "Medium",
+			},
+			{
+				"type": "Table",
+				"columns": [
+					{"width": "stretch"},
+					{"width": "stretch"},
+					{"width": "stretch"},
+				],
+				"rows": rows,
+			},
+		],
+	}
+	_send_card(service_url, conversation_id, card, title, settings)
+	return True
+
+
 def _universal_erpnext_search(
 	raw_text: str,
 	resolved_email: str,
@@ -2625,8 +2999,17 @@ def _universal_erpnext_search(
 	return True
 
 
+def _is_holiday_today(today: str) -> bool:
+	"""Return True if ``today`` is a Holiday in the default Company Holiday List."""
+	company = frappe.defaults.get_global_default("company")
+	holiday_list = frappe.db.get_value("Company", company, "default_holiday_list") if company else None
+	if not holiday_list:
+		return False
+	return bool(frappe.db.exists("Holiday", {"parent": holiday_list, "holiday_date": today}))
+
+
 def send_daily_management_summary() -> None:
-	"""Send a 9 AM daily team overview Adaptive Card to each manager."""
+	"""Send a 9 AM daily team overview Adaptive Card to each manager (skipped on holidays)."""
 	try:
 		settings = frappe.get_single("Teams Integration Settings")
 	except Exception:
@@ -2635,10 +3018,15 @@ def send_daily_management_summary() -> None:
 	if not cint(settings.enabled) or settings.integration_mode != "Direct Microsoft Teams Bot":
 		return
 
+	today = nowdate()
+	if _is_holiday_today(today):
+		return
+
 	from teams_integration.integrations.teams_bot import send_bot_adaptive_card
 
-	today = nowdate()
 	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
+	day_start = f"{today} 00:00:00"
+	day_end = f"{today} 23:59:59"
 
 	manager_ids = frappe.get_all(
 		"Employee",
@@ -2676,75 +3064,146 @@ def send_daily_management_summary() -> None:
 		if not total_employees:
 			continue
 
-		present = frappe.db.count(
-			"Attendance",
-			{"employee": ["in", team_ids], "attendance_date": today, "status": "Present", "docstatus": 1},
+		checkin_ids = set(
+			frappe.get_all(
+				"Employee Checkin",
+				filters={"employee": ["in", team_ids], "time": ["between", [day_start, day_end]]},
+				distinct=True,
+				pluck="employee",
+			)
 		)
-		on_leave = frappe.db.count(
-			"Leave Application",
-			{
-				"employee": ["in", team_ids],
-				"status": "Approved",
-				"docstatus": 1,
-				"from_date": ["<=", today],
-				"to_date": [">=", today],
-			},
+		wfh_ids = set(
+			frappe.get_all(
+				"Attendance",
+				filters={
+					"employee": ["in", team_ids],
+					"attendance_date": today,
+					"status": "Work From Home",
+					"docstatus": 1,
+				},
+				distinct=True,
+				pluck="employee",
+			)
 		)
-		attendance_pending = max(total_employees - cint(present) - cint(on_leave), 0)
+		on_leave_ids = set(
+			frappe.get_all(
+				"Leave Application",
+				filters={
+					"employee": ["in", team_ids],
+					"status": "Approved",
+					"docstatus": 1,
+					"from_date": ["<=", today],
+					"to_date": [">=", today],
+				},
+				distinct=True,
+				pluck="employee",
+			)
+		)
+
+		present_ids = checkin_ids | wfh_ids
+		present = len(present_ids)
+		on_leave = len(on_leave_ids)
+		absent = len([eid for eid in team_ids if eid not in present_ids and eid not in on_leave_ids])
+
 		pending_approvals = frappe.db.count(
 			"Leave Application",
 			{"leave_approver": mgr_email, "status": "Open", "docstatus": 0},
 		)
 
+		todays_birthdays = 0
 		upcoming_birthdays = 0
 		today_md = today[5:]
+		tomorrow_md = add_days(today, 1)[5:]
 		week_md = add_days(today, 7)[5:]
 		for m in team_members:
 			dob = m.get("date_of_birth")
-			if dob:
-				dob_md = str(dob)[5:]
-				if today_md <= dob_md <= week_md:
-					upcoming_birthdays += 1
+			if not dob:
+				continue
+			dob_md = str(dob)[5:]
+			if dob_md == today_md:
+				todays_birthdays += 1
+			elif tomorrow_md <= dob_md <= week_md:
+				upcoming_birthdays += 1
+
+		metrics = [
+			("Total Employees", total_employees, f"{base_url}/app/employee?status=Active", "Accent"),
+			("Present", present, f"{base_url}/app/employee-checkin", "Good"),
+			("Absent", absent, f"{base_url}/app/attendance?attendance_date={today}&status=Absent", "Attention" if absent else "Default"),
+			("On Leave", on_leave, f"{base_url}/app/leave-application?status=Approved", "Warning" if on_leave else "Default"),
+			("Pending Approvals", pending_approvals, f"{base_url}/app/leave-application?status=Open", "Warning" if pending_approvals else "Default"),
+			("Today's Birthday", todays_birthdays, f"{base_url}/app/employee?status=Active", "Accent" if todays_birthdays else "Default"),
+			("Upcoming Birthdays", upcoming_birthdays, f"{base_url}/app/employee?status=Active", "Default"),
+		]
+
+		table_rows: list[dict[str, Any]] = [
+			{
+				"type": "TableRow",
+				"style": "accent",
+				"cells": [
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Metric", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Count", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+				],
+			}
+		]
+		for idx, (label, count, url, color) in enumerate(metrics):
+			table_rows.append(
+				{
+					"type": "TableRow",
+					"style": "emphasis" if idx % 2 == 1 else "default",
+					"cells": [
+						{"type": "TableCell", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": label, "size": "Small", "weight": "Bolder"}]},
+						{"type": "TableCell", "verticalContentAlignment": "Center", "items": [{"type": "TextBlock", "text": f"[{count}]({url})", "size": "Small", "weight": "Bolder", "color": color, "horizontalAlignment": "Right"}]},
+					],
+				}
+			)
 
 		card = {
 			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 			"type": "AdaptiveCard",
-			"version": "1.4",
+			"version": "1.5",
 			"body": [
 				{
-					"type": "TextBlock",
-					"text": f"Good morning, {first_name}!",
-					"weight": "Bolder",
-					"size": "Medium",
-				},
-				{
-					"type": "TextBlock",
-					"text": "Here's your team overview for today.",
-					"isSubtle": True,
-					"spacing": "Small",
-				},
-				{
-					"type": "FactSet",
-					"facts": [
-						{"title": "Total Employees", "value": str(total_employees)},
-						{"title": "Present", "value": str(present)},
-						{"title": "On Leave", "value": str(on_leave)},
-						{"title": "Attendance Pending", "value": str(attendance_pending)},
-						{"title": "Pending Approvals", "value": str(pending_approvals)},
-						{"title": "Upcoming Birthdays", "value": str(upcoming_birthdays)},
+					"type": "Container",
+					"style": "accent",
+					"bleed": True,
+					"items": [
+						{
+							"type": "TextBlock",
+							"text": f"Good morning, {first_name}!",
+							"weight": "Bolder",
+							"size": "Large",
+							"color": "Accent",
+						},
+						{
+							"type": "TextBlock",
+							"text": f"Here's your team overview for {format_date(today)}.",
+							"isSubtle": True,
+							"spacing": "None",
+							"size": "Small",
+						},
 					],
+				},
+				{
+					"type": "Table",
+					"spacing": "Medium",
+					"firstRowAsHeader": True,
+					"showGridLines": True,
+					"gridStyle": "accent",
+					"columns": [{"width": 3}, {"width": 1}],
+					"rows": table_rows,
 				},
 			],
 			"actions": [
 				{
 					"type": "Action.OpenUrl",
 					"title": "Review Approvals",
+					"style": "positive",
 					"url": f"{base_url}/app/leave-application?status=Open",
 				},
 				{
 					"type": "Action.OpenUrl",
 					"title": "View Team",
-					"url": f"{base_url}/app/employee",
+					"url": f"{base_url}/app/employee?status=Active",
 				},
 			],
 		}
