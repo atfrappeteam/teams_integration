@@ -1915,16 +1915,55 @@ def _send_team_roster(resolved_email: str, service_url: str, conversation_id: st
 		send_bot_text_reply(service_url, conversation_id, "No active employees found.", settings)
 		return
 
-	lines = "\n".join(
-		f"• **{m.employee_name}** ({m.designation or m.department or m.name})"
-		for m in members
-	)
-	send_bot_text_reply(
-		service_url,
-		conversation_id,
-		f"**Team Members ({len(members)}):**\n{lines}",
-		settings,
-	)
+	# Build Adaptive Card with Table for team roster
+	rows = [
+		{
+			"type": "TableRow",
+			"cells": [
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Name", "weight": "Bolder", "wrap": True}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Designation", "weight": "Bolder", "wrap": True}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Department", "weight": "Bolder", "wrap": True}]},
+			],
+		}
+	]
+
+	for m in members:
+		rows.append(
+			{
+				"type": "TableRow",
+				"cells": [
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": m.employee_name, "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": m.designation or "-", "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": m.department or "-", "wrap": True}]},
+				],
+			}
+		)
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.4",
+		"msteams": {"width": "Full"},
+		"body": [
+			{
+				"type": "TextBlock",
+				"text": f"Team Members ({len(members)})",
+				"weight": "Bolder",
+				"size": "Medium",
+			},
+			{
+				"type": "Table",
+				"columns": [
+					{"width": "stretch"},
+					{"width": "stretch"},
+					{"width": "stretch"},
+				],
+				"rows": rows,
+			},
+		],
+	}
+
+	_send_card(service_url, conversation_id, card, f"Team Members ({len(members)})", settings)
 
 
 def _handle_employee_info_query(
@@ -2788,20 +2827,51 @@ def _try_handle_designation_or_department_query(
 		send_bot_text_reply(service_url, conversation_id, f"No active employees found for **{matched_designation or matched_department}** in your team.", settings)
 		return True
 
-	facts = [
+	# Build Adaptive Card with Table for employee list
+	rows = [
 		{
-			"title": f"{e.employee_name} ({e.name})",
-			"value": f"{e.designation or '-'} | {e.department or '-'}",
+			"type": "TableRow",
+			"cells": [
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Name", "weight": "Bolder", "wrap": True}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Designation", "weight": "Bolder", "wrap": True}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Department", "weight": "Bolder", "wrap": True}]},
+			],
 		}
-		for e in emps
 	]
+
+	for e in emps:
+		rows.append(
+			{
+				"type": "TableRow",
+				"cells": [
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": e.employee_name, "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": e.designation or "-", "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": e.department or "-", "wrap": True}]},
+				],
+			}
+		)
+
 	card = {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",
 		"version": "1.4",
+		"msteams": {"width": "Full"},
 		"body": [
-			{"type": "TextBlock", "text": f"{title} ({len(emps)})", "weight": "Bolder", "size": "Medium"},
-			{"type": "FactSet", "facts": facts},
+			{
+				"type": "TextBlock",
+				"text": f"{title} ({len(emps)})",
+				"weight": "Bolder",
+				"size": "Medium",
+			},
+			{
+				"type": "Table",
+				"columns": [
+					{"width": "stretch"},
+					{"width": "stretch"},
+					{"width": "stretch"},
+				],
+				"rows": rows,
+			},
 		],
 	}
 	_send_card(service_url, conversation_id, card, title, settings)
