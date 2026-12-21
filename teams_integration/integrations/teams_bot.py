@@ -532,6 +532,31 @@ def _build_adaptive_card(
 	}
 
 
+def _cost_center_input_elements(context: dict[str, Any] | None) -> list[dict[str, Any]]:
+	"""Adaptive Card input asking the final approver for the document's Cost Center."""
+	context = context or {}
+	options = context.get("options") or []
+	if not options:
+		return []
+
+	return [
+		{
+			"type": "Input.ChoiceSet",
+			"id": context.get("fieldname") or "cost_center",
+			"label": context.get("title") or "Cost Center",
+			"isRequired": bool(context.get("required", True)),
+			"style": "compact",
+			"value": (context.get("default") or "").strip(),
+			"placeholder": "Select Cost Center",
+			"errorMessage": "Cost Center is required.",
+			"choices": [
+				{"title": option.get("title") or option.get("value"), "value": option.get("value")}
+				for option in options
+			],
+		}
+	]
+
+
 def _build_approval_card_actions(
 	*,
 	approve_data: dict[str, Any],
@@ -648,6 +673,9 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		except Exception:
 			pass
 
+	cost_center_elements = (
+		_cost_center_input_elements(payload.get("cost_center")) if decision else []
+	)
 	return _build_adaptive_card(
 		title="Leave Approval Request",
 		subtitle=f"{payload['employee_name']} • {role_line}",
@@ -661,6 +689,7 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		],
 		facts=facts,
 		actions=actions,
+		extra_body=cost_center_elements or None,
 		print_document=("Leave Application", leave_name),
 	)
 
@@ -682,6 +711,8 @@ def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
 	]
 	if reason:
 		facts.append({"title": "Rejection Reason:", "value": reason})
+	if (doc.get("cost_center") or "").strip():
+		facts.append({"title": "Cost Center:", "value": doc.cost_center})
 
 	return _build_adaptive_card(
 		title=f"Leave Application {status}",
@@ -772,6 +803,9 @@ def extract_expense_items(doc, base_url: str = "", limit: int = 15) -> list[dict
 				"expense_date": str(exp_date) if exp_date else "",
 				"expense_date_formatted": formatdate(exp_date, "dd-MMM-yyyy") if exp_date else "-",
 				"expense_type": (getattr(row, "expense_type", None) or "").strip() or "-",
+				"cost_center": (
+					getattr(row, "cost_center", None) or getattr(doc, "cost_center", None) or ""
+				).strip(),
 				"custom_attach": attach,
 				"custom_attach_url": attach_url,
 				"description": _clean_expense_description(getattr(row, "description", None)),
@@ -805,7 +839,7 @@ def _build_expense_items_table(
 	if not items:
 		return []
 
-	headers = ["Date", "Type", "Attach", "Description", "Amount", "Sanct."]
+	headers = ["Date", "Type", "Cost Center", "Attach", "Description", "Amount", "Sanct."]
 	rows: list[dict[str, Any]] = [
 		{
 			"type": "TableRow",
@@ -827,6 +861,7 @@ def _build_expense_items_table(
 				"cells": [
 					_table_cell(item.get("expense_date_formatted") or "-"),
 					_table_cell(item.get("expense_type") or "-"),
+					_table_cell(item.get("cost_center") or "-"),
 					_table_cell(attach_text),
 					_table_cell(item.get("description") or "-"),
 					_table_cell(f"{prefix}{flt(item.get('amount'))}", align="Right"),
@@ -850,6 +885,7 @@ def _build_expense_items_table(
 			"showGridLines": True,
 			"gridStyle": "accent",
 			"columns": [
+				{"width": 2},
 				{"width": 2},
 				{"width": 2},
 				{"width": 1},
@@ -899,6 +935,10 @@ def build_expense_claim_approval_card(payload: dict[str, Any], *, decision: dict
 		reject_placeholder="Enter reason for rejecting this expense claim...",
 		open_url=payload["expense_claim_url"],
 	)
+	cost_center_elements = (
+		_cost_center_input_elements(payload.get("cost_center")) if decision else []
+	)
+	extra_body = [*(expense_table or []), *cost_center_elements]
 	return _build_adaptive_card(
 		title="New Expense Claim Approval Request",
 		subtitle=f"{claim_name} • {dept}",
@@ -911,7 +951,7 @@ def build_expense_claim_approval_card(payload: dict[str, Any], *, decision: dict
 			("Grand Total", f"{prefix}{payload['grand_total']}"),
 		],
 		facts=facts,
-		extra_body=expense_table,
+		extra_body=extra_body or None,
 		actions=actions,
 		version="1.5" if expense_table else "1.4",
 		print_document=("Expense Claim", claim_name),
@@ -949,6 +989,8 @@ def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 	]
 	if reason:
 		facts.append({"title": "Rejection Reason:", "value": reason})
+	if (doc.get("cost_center") or "").strip():
+		facts.append({"title": "Cost Center:", "value": doc.cost_center})
 
 	all_rows = doc.get("expenses") or []
 	expense_table = _build_expense_items_table(
@@ -1063,6 +1105,9 @@ def build_attendance_regularization_approval_card(payload: dict[str, Any], *, de
 		reject_placeholder="Enter reason for rejecting this regularization...",
 		open_url=payload["attendance_regularization_url"],
 	)
+	cost_center_elements = (
+		_cost_center_input_elements(payload.get("cost_center")) if decision else []
+	)
 	return _build_adaptive_card(
 		title="New Attendance Regularization Request",
 		subtitle=f"{reg_name} • {payload.get('department') or payload.get('attendance_type') or 'Attendance'}",
@@ -1075,6 +1120,7 @@ def build_attendance_regularization_approval_card(payload: dict[str, Any], *, de
 			("Attendance Status", attendance_status),
 		],
 		facts=facts,
+		extra_body=cost_center_elements or None,
 		actions=actions,
 		print_document=("Attendance Regularization", reg_name),
 	)
@@ -1100,6 +1146,8 @@ def build_attendance_regularization_resolved_card(doc, settings) -> dict[str, An
 	]
 	if reason:
 		facts.append({"title": "Rejection Reason:", "value": reason})
+	if (doc.get("cost_center") or "").strip():
+		facts.append({"title": "Cost Center:", "value": doc.cost_center})
 
 	return _build_adaptive_card(
 		title=f"Attendance Regularization {state}",
@@ -1608,6 +1656,7 @@ def _handle_card_action(
 			target_status=target_status,
 			approver_email=responder_email,
 			rejection_reason=value.get("rejection_reason"),
+			cost_center=value.get("cost_center"),
 			verify_secret=False,
 		)
 	except Exception as exc:

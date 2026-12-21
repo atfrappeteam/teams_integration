@@ -51,6 +51,7 @@ def approve_attendance_regularization(
 	attendance_regularization: str,
 	approver_email: str | None = None,
 	comments: str | None = None,
+	cost_center: str | None = None,
 ) -> dict:
 	"""Approve a pending Attendance Regularization from Microsoft Teams / Power Automate."""
 	return execute_attendance_regularization_decision(
@@ -58,6 +59,7 @@ def approve_attendance_regularization(
 		target_status="Approved",
 		approver_email=approver_email,
 		comments=comments,
+		cost_center=cost_center,
 	)
 
 
@@ -83,6 +85,7 @@ def process_attendance_regularization_decision(
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
+	cost_center: str | None = None,
 ) -> dict:
 	"""Unified endpoint accepting action='Approve' or 'Reject' for Attendance Regularization."""
 	normalized = (action or "").strip().lower()
@@ -96,6 +99,7 @@ def process_attendance_regularization_decision(
 		approver_email=approver_email,
 		rejection_reason=rejection_reason,
 		comments=comments,
+		cost_center=cost_center,
 	)
 
 
@@ -105,6 +109,7 @@ def execute_attendance_regularization_decision(
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
+	cost_center: str | None = None,
 	verify_secret: bool = True,
 ) -> dict:
 	"""Validate the Employee's Project Manager and apply the Teams approve/reject decision."""
@@ -161,6 +166,7 @@ def execute_attendance_regularization_decision(
 			action_time=action_time,
 			reason=reason,
 			comments=extra_comments,
+			cost_center=cost_center,
 		)
 	finally:
 		frappe.set_user(original_user)
@@ -238,7 +244,18 @@ def _apply_attendance_regularization_decision(
 	action_time,
 	reason: str,
 	comments: str,
+	cost_center: str | None = None,
 ) -> None:
+	from teams_integration.integrations.approval_cost_center import (
+		validate_and_apply_cost_center,
+	)
+
+	validate_and_apply_cost_center(
+		doc,
+		cost_center,
+		target_status=target_status,
+		submits_without_workflow=True,
+	)
 	apply_teams_audit_fields(doc, target_status, approver_user, action_time, reason)
 	doc.flags.ignore_permissions = True
 	# A Teams card can be acted on after the biometric app's regularization window

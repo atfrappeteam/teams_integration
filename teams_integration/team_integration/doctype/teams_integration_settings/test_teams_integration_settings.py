@@ -145,6 +145,7 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		leave_type = self._ensure_leave_type("Teams Test Leave")
 		employee = self._ensure_employee(employee_user, approver_user, company)
 		self._ensure_leave_allocation(employee, leave_type, company)
+		cost_center = self._ensure_cost_center(company)
 
 		leave_doc = frappe.get_doc(
 			{
@@ -178,7 +179,9 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 			patch.object(frappe.local, "request", object(), create=True),
 			patch("frappe.enqueue") as mock_enqueue,
 		):
-			result = approve_leave_application(leave_doc.name, approver_email=approver_user)
+			result = approve_leave_application(
+				leave_doc.name, approver_email=approver_user, cost_center=cost_center
+			)
 
 		self.assertTrue(result["ok"])
 		self.assertFalse(result["already_processed"])
@@ -189,6 +192,8 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		leave_doc.reload()
 		self.assertEqual(leave_doc.status, "Approved")
 		self.assertEqual(leave_doc.docstatus, 1)
+		if leave_doc.meta.has_field("cost_center"):
+			self.assertEqual(leave_doc.cost_center, cost_center)
 		self.assertEqual(leave_doc.custom_teams_action_by, approver_user)
 		self.assertEqual(leave_doc.custom_teams_action_source, "Microsoft Teams")
 
@@ -273,6 +278,7 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		leave_type = self._ensure_leave_type("Teams Test Leave")
 		employee = self._ensure_employee(employee_user, approver_user, company)
 		self._ensure_leave_allocation(employee, leave_type, company)
+		cost_center = self._ensure_cost_center(company)
 
 		leave_doc = frappe.get_doc(
 			{
@@ -320,6 +326,7 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 			"value": {
 				"action": "Approve",
 				"leave_application": leave_doc.name,
+				"cost_center": cost_center,
 			},
 		}
 
@@ -470,10 +477,10 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 
 		approval_table = next((b for b in approval_card["body"] if b.get("type") == "Table"), None)
 		self.assertIsNotNone(approval_table)
-		self.assertEqual(len(approval_table["columns"]), 6)
+		self.assertEqual(len(approval_table["columns"]), 7)
 		self.assertEqual(len(approval_table["rows"]), 2)
-		self.assertIn("https://erp.example.com/files/cab_receipt.pdf", approval_table["rows"][1]["cells"][2]["items"][0]["text"])
-		self.assertEqual(approval_table["rows"][1]["cells"][3]["items"][0]["text"], "Client cab fare")
+		self.assertIn("https://erp.example.com/files/cab_receipt.pdf", approval_table["rows"][1]["cells"][3]["items"][0]["text"])
+		self.assertEqual(approval_table["rows"][1]["cells"][4]["items"][0]["text"], "Client cab fare")
 
 		fake_claim.approval_status = "Approved"
 		resolved_card = build_expense_claim_resolved_card(fake_claim, self.settings)
@@ -576,6 +583,7 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 				"action": "Approve",
 				"doctype": "Expense Claim",
 				"expense_claim": claim_approve.name,
+				"cost_center": cost_center,
 			},
 		}
 
@@ -842,6 +850,24 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 				"abbr": "TTC",
 				"default_currency": "INR",
 				"country": "India",
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		return doc.name
+
+	def _ensure_cost_center(self, company: str) -> str:
+		cost_center = frappe.get_cached_value("Company", company, "cost_center") or frappe.db.get_value(
+			"Cost Center", {"company": company, "is_group": 0, "disabled": 0}, "name"
+		)
+		if cost_center:
+			return cost_center
+		abbr = frappe.get_cached_value("Company", company, "abbr") or company[:4].upper()
+		doc = frappe.get_doc(
+			{
+				"doctype": "Cost Center",
+				"cost_center_name": "Teams Test",
+				"company": company,
+				"parent_cost_center": f"{company} - {abbr}",
 			}
 		)
 		doc.insert(ignore_permissions=True)

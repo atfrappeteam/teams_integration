@@ -652,7 +652,7 @@ def handle_submit_leave_request(
 	finally:
 		frappe.set_user(original_user)
 
-	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
+	state_suffix = f" (Status: **{workflow_state or 'Open'}**)"
 	if reply_to_id:
 		_lock_submitted_leave_card(
 			employee=employee,
@@ -670,7 +670,11 @@ def handle_submit_leave_request(
 	send_bot_text_reply(
 		service_url,
 		conversation_id,
-		f"Leave request **{created_name}** ({leave_type}: {format_date(from_date)} to {format_date(to_date)}) has been submitted{state_suffix}.",
+		(
+			f"Leave Application **{created_name}** ({leave_type}, "
+			f"{flt(doc.total_leave_days):g} day(s): {format_date(from_date)} to {format_date(to_date)}) "
+			f"has been submitted{state_suffix}."
+		),
 		settings,
 	)
 
@@ -1046,7 +1050,7 @@ def handle_submit_attendance_regularization(
 	finally:
 		frappe.set_user(original_user)
 
-	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
+	state_suffix = f" (Status: **{workflow_state or 'Open'}**)"
 	if reply_to_id:
 		_lock_submitted_regularization_card(
 			employee=employee,
@@ -1066,7 +1070,11 @@ def handle_submit_attendance_regularization(
 	send_bot_text_reply(
 		service_url,
 		conversation_id,
-		f"Attendance Regularization **{created_name}** ({format_date(from_date)} to {format_date(to_date)}) has been submitted{state_suffix}.",
+		(
+			f"Attendance Regularization **{created_name}** "
+			f"({format_date(from_date)} to {format_date(to_date)}, {attendance_status}) "
+			f"has been submitted{state_suffix}."
+		),
 		settings,
 	)
 
@@ -1502,7 +1510,7 @@ def handle_submit_expense_claim(
 		frappe.set_user(original_user)
 
 	total_amount = sum(flt(r["amount"]) for r in expense_rows)
-	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
+	state_suffix = f" (Status: **{workflow_state or 'Draft'}**)"
 	if reply_to_id:
 		_lock_submitted_expense_card(
 			employee=employee,

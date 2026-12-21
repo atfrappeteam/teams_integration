@@ -32,7 +32,8 @@ def delete_custom_fields():
 				frappe.delete_doc("Custom Field", name, ignore_permissions=True, force=True)
 
 
-def _build_teams_custom_fields(insert_after: str) -> list[dict]:
+def _build_teams_custom_fields(insert_after: str, *, include_cost_center: bool = False) -> list[dict]:
+	first_field = "cost_center" if include_cost_center else "custom_teams_integration_section"
 	return [
 		{
 			"fieldname": "custom_teams_integration_section",
@@ -41,11 +42,24 @@ def _build_teams_custom_fields(insert_after: str) -> list[dict]:
 			"insert_after": insert_after,
 			"collapsible": 1,
 		},
+		*(
+			[
+				{
+					"fieldname": "cost_center",
+					"fieldtype": "Link",
+					"label": _("Cost Center"),
+					"options": "Cost Center",
+					"insert_after": "custom_teams_integration_section",
+				}
+			]
+			if include_cost_center
+			else []
+		),
 		{
 			"fieldname": "custom_teams_notification_sent",
 			"fieldtype": "Check",
 			"label": _("Teams Notification Sent"),
-			"insert_after": "custom_teams_integration_section",
+			"insert_after": first_field,
 			"read_only": 1,
 			"no_copy": 1,
 			"default": "0",
@@ -160,7 +174,9 @@ def _build_teams_custom_fields(insert_after: str) -> list[dict]:
 	]
 
 
-def _build_attendance_regularization_fields(insert_after: str) -> list[dict]:
+def _build_attendance_regularization_fields(
+	insert_after: str, *, include_cost_center: bool = False
+) -> list[dict]:
 	"""Teams fields plus the approver field copied from the Employee's approver."""
 	return [
 		{
@@ -170,16 +186,20 @@ def _build_attendance_regularization_fields(insert_after: str) -> list[dict]:
 			"label": _("Leave Approver"),
 			"insert_after": insert_after,
 		},
-		*_build_teams_custom_fields(insert_after=insert_after),
+		*_build_teams_custom_fields(
+			insert_after=insert_after, include_cost_center=include_cost_center
+		),
 	]
 
 
 def get_custom_fields() -> dict:
 	return {
-		"Leave Application": _build_teams_custom_fields(insert_after="amended_from"),
+		"Leave Application": _build_teams_custom_fields(
+			insert_after="amended_from", include_cost_center=True
+		),
 		"Expense Claim": _build_teams_custom_fields(insert_after="amended_from"),
 		"Attendance Regularization": _build_attendance_regularization_fields(
-			insert_after="amended_from"
+			insert_after="amended_from", include_cost_center=True
 		),
 		"Interview Type": [
 			{
