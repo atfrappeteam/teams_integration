@@ -21,7 +21,7 @@ def approve_expense_claim(
 	expense_claim: str,
 	approver_email: str | None = None,
 	comments: str | None = None,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ) -> dict:
 	"""Approve and submit a Draft Expense Claim from Microsoft Teams / Power Automate."""
 	return execute_expense_claim_decision(
@@ -55,7 +55,7 @@ def process_expense_claim_decision(
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ) -> dict:
 	"""Unified endpoint accepting action='Approve' or 'Reject' for Expense Claim."""
 	normalized = (action or "").strip().lower()
@@ -79,7 +79,7 @@ def execute_expense_claim_decision(
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 	verify_secret: bool = True,
 ) -> dict:
 	"""Validate approver authority and approve/reject & submit a Draft Expense Claim."""
@@ -168,7 +168,7 @@ def _apply_expense_claim_decision(
 	action_time,
 	reason: str,
 	comments: str,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ) -> None:
 	from teams_integration.integrations.approval_cost_center import (
 		validate_and_apply_cost_center,

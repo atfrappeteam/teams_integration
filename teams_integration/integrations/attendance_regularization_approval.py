@@ -51,7 +51,7 @@ def approve_attendance_regularization(
 	attendance_regularization: str,
 	approver_email: str | None = None,
 	comments: str | None = None,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ) -> dict:
 	"""Approve a pending Attendance Regularization from Microsoft Teams / Power Automate."""
 	return execute_attendance_regularization_decision(
@@ -85,7 +85,7 @@ def process_attendance_regularization_decision(
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ) -> dict:
 	"""Unified endpoint accepting action='Approve' or 'Reject' for Attendance Regularization."""
 	normalized = (action or "").strip().lower()
@@ -109,7 +109,7 @@ def execute_attendance_regularization_decision(
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 	verify_secret: bool = True,
 ) -> dict:
 	"""Validate the Employee's Project Manager and apply the Teams approve/reject decision."""
@@ -244,7 +244,7 @@ def _apply_attendance_regularization_decision(
 	action_time,
 	reason: str,
 	comments: str,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ) -> None:
 	from teams_integration.integrations.approval_cost_center import (
 		validate_and_apply_cost_center,

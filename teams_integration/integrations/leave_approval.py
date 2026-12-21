@@ -23,7 +23,7 @@ def approve_leave_application(
 	leave_application: str,
 	approver_email: str | None = None,
 	comments: str | None = None,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ) -> dict:
 	"""Approve and submit an Open Leave Application from Microsoft Teams / Power Automate."""
 	return execute_leave_decision(
@@ -57,7 +57,7 @@ def process_leave_decision(
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ) -> dict:
 	"""Unified endpoint accepting action='Approve' or 'Reject'."""
 	normalized = (action or "").strip().lower()
@@ -81,7 +81,7 @@ def execute_leave_decision(
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 	verify_secret: bool = True,
 ) -> dict:
 	settings = _validate_settings_and_secret(verify_secret=verify_secret)
@@ -401,7 +401,7 @@ def _apply_decision_to_doc(
 	action_time,
 	reason: str,
 	comments: str,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ):
 	from teams_integration.integrations.approval_cost_center import (
 		validate_and_apply_cost_center,

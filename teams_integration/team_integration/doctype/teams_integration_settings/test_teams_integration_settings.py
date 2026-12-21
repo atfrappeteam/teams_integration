@@ -477,7 +477,7 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 
 		approval_table = next((b for b in approval_card["body"] if b.get("type") == "Table"), None)
 		self.assertIsNotNone(approval_table)
-		self.assertEqual(len(approval_table["columns"]), 7)
+		self.assertEqual(len(approval_table["columns"]), 6)
 		self.assertEqual(len(approval_table["rows"]), 2)
 		self.assertIn("https://erp.example.com/files/cab_receipt.pdf", approval_table["rows"][1]["cells"][3]["items"][0]["text"])
 		self.assertEqual(approval_table["rows"][1]["cells"][4]["items"][0]["text"], "Client cab fare")

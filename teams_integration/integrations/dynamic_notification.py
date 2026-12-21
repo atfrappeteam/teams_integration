@@ -31,6 +31,7 @@ from frappe.utils import cint, now_datetime
 
 from teams_integration.integrations.approval_cost_center import (
 	get_cost_center_context,
+	get_cost_center_selection,
 	validate_and_apply_cost_center,
 )
 from teams_integration.integrations.leave_approval import (
@@ -959,7 +960,7 @@ def process_document_decision(
 	rejection_reason: str | None = None,
 	comments: str | None = None,
 	rule: str | None = None,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 	verify_secret: bool = True,
 ) -> dict:
 	"""Approve or Reject a document from a Teams Notification Rule card.
@@ -1156,7 +1157,7 @@ def _apply_rule_decision(
 	action_time,
 	reason,
 	comments,
-	cost_center: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ):
 	"""Apply the decision: advance the DocType's Workflow one layer, or write the configured status.
 
@@ -1248,7 +1249,7 @@ def handle_rule_card_action(
 			rejection_reason=value.get("rejection_reason"),
 			comments=value.get("comments"),
 			rule=value.get("rule"),
-			cost_center=value.get("cost_center"),
+			cost_center=get_cost_center_selection(value),
 			verify_secret=False,
 		)
 	except Exception as exc:

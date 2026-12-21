@@ -533,26 +533,46 @@ def _build_adaptive_card(
 
 
 def _cost_center_input_elements(context: dict[str, Any] | None) -> list[dict[str, Any]]:
-	"""Adaptive Card input asking the final approver for the document's Cost Center."""
+	"""Adaptive Card input(s) asking the final approver for Cost Center(s).
+
+	Documents with child rows (e.g. Expense Claim) get one required picker per
+	row; other documents get a single document-level picker.
+	"""
 	context = context or {}
 	options = context.get("options") or []
 	if not options:
 		return []
 
+	choices = [
+		{"title": option.get("title") or option.get("value"), "value": option.get("value")}
+		for option in options
+	]
+	base = {
+		"type": "Input.ChoiceSet",
+		"isRequired": bool(context.get("required", True)),
+		"style": "compact",
+		"placeholder": "Select Cost Center",
+		"errorMessage": "Cost Center is required.",
+		"choices": choices,
+	}
+	rows = context.get("rows") or []
+	if rows:
+		return [
+			{
+				**base,
+				"id": row.get("fieldname") or f"cost_center_row_{idx}",
+				"label": row.get("label") or context.get("title") or "Cost Center",
+				"value": (row.get("default") or "").strip(),
+			}
+			for idx, row in enumerate(rows, start=1)
+		]
+
 	return [
 		{
-			"type": "Input.ChoiceSet",
+			**base,
 			"id": context.get("fieldname") or "cost_center",
 			"label": context.get("title") or "Cost Center",
-			"isRequired": bool(context.get("required", True)),
-			"style": "compact",
 			"value": (context.get("default") or "").strip(),
-			"placeholder": "Select Cost Center",
-			"errorMessage": "Cost Center is required.",
-			"choices": [
-				{"title": option.get("title") or option.get("value"), "value": option.get("value")}
-				for option in options
-			],
 		}
 	]
 
@@ -839,13 +859,13 @@ def _build_expense_items_table(
 	if not items:
 		return []
 
-	headers = ["Date", "Type", "Cost Center", "Attach", "Description", "Amount", "Sanct."]
+	headers = ["Date", "Type", "Cost Center", "Attach", "Description", "Amount"]
 	rows: list[dict[str, Any]] = [
 		{
 			"type": "TableRow",
 			"style": "accent",
 			"cells": [
-				_table_cell(h, bold=True, align="Right" if h in ("Amount", "Sanct.") else "Left")
+				_table_cell(h, bold=True, align="Right" if h == "Amount" else "Left")
 				for h in headers
 			],
 		}
@@ -865,7 +885,6 @@ def _build_expense_items_table(
 					_table_cell(attach_text),
 					_table_cell(item.get("description") or "-"),
 					_table_cell(f"{prefix}{flt(item.get('amount'))}", align="Right"),
-					_table_cell(f"{prefix}{flt(item.get('sanctioned_amount'))}", align="Right"),
 				],
 			}
 		)
@@ -890,7 +909,6 @@ def _build_expense_items_table(
 				{"width": 2},
 				{"width": 1},
 				{"width": 3},
-				{"width": 2},
 				{"width": 2},
 			],
 			"rows": rows,
@@ -1628,6 +1646,8 @@ def _handle_card_action(
 	from teams_integration.integrations.expense_claim_approval import execute_expense_claim_decision
 	from teams_integration.integrations.leave_approval import ACTION_TO_STATUS, execute_leave_decision
 
+	from teams_integration.integrations.approval_cost_center import get_cost_center_selection
+
 	if doctype == "Attendance Regularization":
 		docname = (value.get("attendance_regularization") or "").strip()
 		executor = execute_attendance_regularization_decision
@@ -1656,7 +1676,7 @@ def _handle_card_action(
 			target_status=target_status,
 			approver_email=responder_email,
 			rejection_reason=value.get("rejection_reason"),
-			cost_center=value.get("cost_center"),
+			cost_center=get_cost_center_selection(value),
 			verify_secret=False,
 		)
 	except Exception as exc:

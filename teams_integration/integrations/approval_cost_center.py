@@ -220,6 +220,41 @@ def is_final_submit_approval(
 	return _workflow_state_doc_status(workflow.name, next_state) == 1
 
 
+def _get_cost_center_rows(doc, default: str) -> list[dict]:
+	"""Rows in child tables that carry a Cost Center, with per-row picker metadata."""
+	doctype = getattr(doc, "doctype", None)
+	if not doctype:
+		return []
+
+	rows_meta: list[dict] = []
+	seq = 0
+	for df in frappe.get_meta(doctype).fields:
+		if df.fieldtype != "Table" or not df.options:
+			continue
+		child_meta = frappe.get_meta(df.options)
+		if not child_meta.has_field(COST_CENTER_FIELD):
+			continue
+		for row_idx, row in enumerate(doc.get(df.fieldname) or [], start=1):
+			seq += 1
+			row_cc = (row.get(COST_CENTER_FIELD) or "").strip()
+			label = _("Cost Center (Row {0}").format(row_idx)
+			expense_type = (row.get("expense_type") or "").strip() if hasattr(row, "get") else ""
+			if expense_type:
+				label += f" - {expense_type}"
+			label += ")"
+			rows_meta.append(
+				{
+					"fieldname": f"{COST_CENTER_FIELD}_row_{seq}",
+					"table_field": df.fieldname,
+					"row_index": row_idx - 1,
+					"row_idx": row_idx,
+					"label": label,
+					"default": row_cc or default,
+				}
+			)
+	return rows_meta
+
+
 def get_cost_center_context(
 	doc,
 	*,
@@ -229,7 +264,9 @@ def get_cost_center_context(
 	"""Card picker metadata; ``{}`` when the picker must not be shown.
 
 	The picker only appears on the final approval (the one that submits the
-	document) and only for DocTypes that carry a ``cost_center`` field.
+	document) and only for DocTypes that carry a ``cost_center`` field. When the
+	document has child rows with Cost Center fields (e.g. Expense Claim), one
+	picker is returned per row so each row can have its own Cost Center.
 	"""
 	if not has_cost_center_field(doc):
 		return {}
@@ -258,7 +295,25 @@ def get_cost_center_context(
 		"default": default,
 		"company": company,
 		"options": options,
+		"rows": _get_cost_center_rows(doc, default),
 	}
+
+
+def get_cost_center_selection(value: dict | None) -> str | dict[str, str] | None:
+	"""Extract the Cost Center field(s) submitted in an Adaptive Card action value."""
+	if not isinstance(value, dict):
+		return None
+
+	selection = {
+		key: str(val or "").strip()
+		for key, val in value.items()
+		if key == COST_CENTER_FIELD or key.startswith(f"{COST_CENTER_FIELD}_row_")
+	}
+	if not selection:
+		return None
+	if set(selection) == {COST_CENTER_FIELD}:
+		return selection[COST_CENTER_FIELD]
+	return selection
 
 
 def apply_cost_center_to_doc(doc, cost_center: str) -> None:
@@ -277,15 +332,54 @@ def apply_cost_center_to_doc(doc, cost_center: str) -> None:
 				row.set(COST_CENTER_FIELD, cost_center)
 
 
+def _validate_cost_center_value(
+	doc,
+	value: str,
+	allowed: set[str],
+	*,
+	row_label: str = "",
+) -> None:
+	if not value:
+		if row_label:
+			frappe.throw(
+				_("Cost Center is required for {0} to approve and submit {1} {2}.").format(
+					row_label, doc.doctype, doc.name
+				)
+			)
+		frappe.throw(
+			_("Cost Center is required to approve and submit {0} {1}.").format(
+				doc.doctype, doc.name
+			)
+		)
+
+	if allowed and value not in allowed:
+		if row_label:
+			frappe.throw(
+				_("Cost Center '{0}' is not allowed for {1} of {2} {3}.").format(
+					value, row_label, doc.doctype, doc.name
+				)
+			)
+		frappe.throw(
+			_("Cost Center '{0}' is not allowed for {1} {2}.").format(
+				value, doc.doctype, doc.name
+			)
+		)
+
+	if not frappe.db.exists("Cost Center", value):
+		frappe.throw(_("Cost Center '{0}' does not exist.").format(value))
+
+
 def validate_and_apply_cost_center(
 	doc,
-	cost_center: str | None,
+	cost_center: str | dict[str, str] | None,
 	*,
 	target_status: str = "Approved",
 	submits_without_workflow: bool = False,
 ) -> str:
 	"""Enforce + write the Cost Center when this decision submits the document.
 
+	Accepts either a single Cost Center (legacy cards / documents without child
+	rows) or a mapping with ``cost_center_row_*`` keys for per-row selections.
 	Returns the Cost Center written to the document (or ``""`` when this is not
 	the final approval step / the DocType has no Cost Center field).
 	"""
@@ -297,24 +391,37 @@ def validate_and_apply_cost_center(
 	if not context:
 		return ""
 
-	value = (cost_center or "").strip()
-	if not value:
-		frappe.throw(
-			_("Cost Center is required to approve and submit {0} {1}.").format(
-				doc.doctype, doc.name
-			)
-		)
-
 	allowed = {option["value"] for option in context.get("options") or []}
-	if allowed and value not in allowed:
-		frappe.throw(
-			_("Cost Center '{0}' is not allowed for {1} {2}.").format(
-				value, doc.doctype, doc.name
+	rows_meta = context.get("rows") or []
+	selection = cost_center if isinstance(cost_center, dict) else {}
+	doc_value = (
+		str(selection.get(COST_CENTER_FIELD) or "").strip()
+		if isinstance(cost_center, dict)
+		else str(cost_center or "").strip()
+	)
+
+	if rows_meta:
+		resolved: list[tuple[dict, str]] = []
+		for row_meta in rows_meta:
+			fieldname = row_meta["fieldname"]
+			row_value = (
+				str(selection.get(fieldname) or "").strip()
+				if fieldname in selection
+				else doc_value
 			)
-		)
+			label = row_meta.get("label") or _("Row {0}").format(row_meta.get("row_idx"))
+			_validate_cost_center_value(doc, row_value, allowed, row_label=label)
+			resolved.append((row_meta, row_value))
 
-	if not frappe.db.exists("Cost Center", value):
-		frappe.throw(_("Cost Center '{0}' does not exist.").format(value))
+		parent_value = resolved[0][1] if resolved else doc_value
+		doc.set(COST_CENTER_FIELD, parent_value)
+		for row_meta, row_value in resolved:
+			table_rows = doc.get(row_meta["table_field"]) or []
+			pos = int(row_meta.get("row_index") or 0)
+			if 0 <= pos < len(table_rows):
+				table_rows[pos].set(COST_CENTER_FIELD, row_value)
+		return parent_value
 
-	apply_cost_center_to_doc(doc, value)
-	return value
+	_validate_cost_center_value(doc, doc_value, allowed)
+	apply_cost_center_to_doc(doc, doc_value)
+	return doc_value
