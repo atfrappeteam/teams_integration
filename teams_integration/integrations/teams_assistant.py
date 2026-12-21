@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 from datetime import datetime
 from typing import Any
 
@@ -622,6 +623,21 @@ def handle_submit_leave_request(
 		)
 		doc.insert(ignore_permissions=True)
 		created_name = doc.name
+
+		upload_token = (value.get("upload_token") or "").strip()
+		if upload_token:
+			cache_key = f"teams_expense_upload:{upload_token}"
+			cached = frappe.cache().get_value(cache_key) or {}
+			for file_info in cached.get("files") or []:
+				file_name_id = file_info.get("name")
+				if file_name_id and frappe.db.exists("File", file_name_id):
+					frappe.db.set_value(
+						"File",
+						file_name_id,
+						{"attached_to_doctype": "Expense Claim", "attached_to_name": created_name},
+					)
+			frappe.cache().delete_value(cache_key)
+
 		workflow_state = _auto_submit_leave_workflow(doc)
 		frappe.db.commit()
 	except Exception as exc:
@@ -1001,6 +1017,21 @@ def handle_submit_attendance_regularization(
 		doc = frappe.get_doc(payload)
 		doc.insert(ignore_permissions=True)
 		created_name = doc.name
+
+		upload_token = (value.get("upload_token") or "").strip()
+		if upload_token:
+			cache_key = f"teams_expense_upload:{upload_token}"
+			cached = frappe.cache().get_value(cache_key) or {}
+			for file_info in cached.get("files") or []:
+				file_name_id = file_info.get("name")
+				if file_name_id and frappe.db.exists("File", file_name_id):
+					frappe.db.set_value(
+						"File",
+						file_name_id,
+						{"attached_to_doctype": "Expense Claim", "attached_to_name": created_name},
+					)
+			frappe.cache().delete_value(cache_key)
+
 		workflow_state = _auto_submit_leave_workflow(doc)
 		frappe.db.commit()
 	except Exception as exc:
@@ -1158,18 +1189,6 @@ def _build_expense_row_container(
 					},
 					{
 						"type": "Column",
-						"width": 2,
-						"verticalContentAlignment": "Center",
-						"items": [
-							{
-								"type": "Input.Text",
-								"id": f"attach_{idx}",
-								"placeholder": "File URL",
-							}
-						],
-					},
-					{
-						"type": "Column",
 						"width": 3,
 						"verticalContentAlignment": "Center",
 						"items": [
@@ -1230,6 +1249,15 @@ def _send_apply_expense_card(
 	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
 	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
 
+	upload_token = secrets.token_urlsafe(24)
+	frappe.cache().set_value(
+		f"teams_expense_upload:{upload_token}",
+		{"email": resolved_email, "files": []},
+		expires_in_sec=3600,
+	)
+	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
+	upload_url = f"{base_url}/teams-expense-upload?token={upload_token}"
+
 	card = {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",
@@ -1268,7 +1296,6 @@ def _send_apply_expense_card(
 						"columns": [
 							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Expense Date *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
 							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Expense Claim Type *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
-							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Attach", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
 							{"type": "Column", "width": 3, "items": [{"type": "TextBlock", "text": "Description *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
 							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Amount (INR) *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
 						],
@@ -1313,10 +1340,15 @@ def _send_apply_expense_card(
 		],
 		"actions": [
 			{
+				"type": "Action.OpenUrl",
+				"title": "📎 Attach File",
+				"url": upload_url,
+			},
+			{
 				"type": "Action.Submit",
 				"title": "Submit Expense Claim",
 				"style": "positive",
-				"data": {"action": "submit_expense_claim"},
+				"data": {"action": "submit_expense_claim", "upload_token": upload_token},
 			},
 		],
 	}
@@ -1399,6 +1431,21 @@ def handle_submit_expense_claim(
 		)
 		doc.insert(ignore_permissions=True)
 		created_name = doc.name
+
+		upload_token = (value.get("upload_token") or "").strip()
+		if upload_token:
+			cache_key = f"teams_expense_upload:{upload_token}"
+			cached = frappe.cache().get_value(cache_key) or {}
+			for file_info in cached.get("files") or []:
+				file_name_id = file_info.get("name")
+				if file_name_id and frappe.db.exists("File", file_name_id):
+					frappe.db.set_value(
+						"File",
+						file_name_id,
+						{"attached_to_doctype": "Expense Claim", "attached_to_name": created_name},
+					)
+			frappe.cache().delete_value(cache_key)
+
 		workflow_state = _auto_submit_leave_workflow(doc)
 		frappe.db.commit()
 	except Exception as exc:
@@ -1612,6 +1659,41 @@ def handle_chat_attachments(
 			"Could not download the attached file from Teams. Please try uploading it again.",
 			settings,
 		)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def upload_expense_receipt():
+	"""Upload a receipt file from /teams-expense-upload using a valid upload token."""
+	token = (frappe.form_dict.get("token") or "").strip()
+	if not token:
+		frappe.throw(_("Missing upload token."), frappe.PermissionError)
+
+	cache_key = f"teams_expense_upload:{token}"
+	cached = frappe.cache().get_value(cache_key)
+	if not isinstance(cached, dict):
+		frappe.throw(_("This upload link has expired. Please request a new Expense Claim card in Teams."), frappe.PermissionError)
+
+	uploaded = frappe.request.files.get("file") if getattr(frappe.local, "request", None) else None
+	if not uploaded:
+		frappe.throw(_("Please select a file to upload."))
+
+	file_doc = frappe.get_doc(
+		{
+			"doctype": "File",
+			"file_name": uploaded.filename or "receipt",
+			"content": uploaded.read(),
+			"is_private": 1,
+		}
+	)
+	file_doc.insert(ignore_permissions=True)
+
+	files = list(cached.get("files") or [])
+	files.append({"name": file_doc.name, "file_name": file_doc.file_name})
+	cached["files"] = files
+	frappe.cache().set_value(cache_key, cached, expires_in_sec=3600)
+	frappe.db.commit()
+
+	return {"ok": True, "file_name": file_doc.file_name, "files": files}
 
 
 def _auto_submit_leave_workflow(doc) -> str | None:
