@@ -1377,6 +1377,25 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 		return {"ok": True}
 
 	activity_type = (activity.get("type") or "").lower()
+	file_attachments = [
+		att for att in (activity.get("attachments") or [])
+		if isinstance(att, dict)
+		and att.get("contentType") not in ("text/html", "application/vnd.microsoft.card.adaptive")
+		and (att.get("contentUrl") or (att.get("content") or {}).get("downloadUrl"))
+	]
+	if activity_type == "message" and file_attachments and resolved_email:
+		from teams_integration.integrations.teams_assistant import handle_chat_attachments
+
+		handle_chat_attachments(
+			attachments=file_attachments,
+			resolved_email=resolved_email,
+			service_url=service_url,
+			conversation_id=conversation_id,
+			settings=settings,
+		)
+		if not text:
+			return {"ok": True}
+
 	if activity_type == "message" and text:
 		if resolved_email:
 			from teams_integration.integrations.teams_assistant import handle_text_message

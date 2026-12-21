@@ -1531,6 +1531,89 @@ def _lock_submitted_expense_card(
 		frappe.log_error(title="Teams Lock Expense Card Warning", message=frappe.get_traceback())
 
 
+def handle_chat_attachments(
+	attachments: list[dict[str, Any]],
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	"""Download file/image attachments sent in Teams chat and attach them to the user's latest Expense Claim."""
+	import requests
+
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee record linked to your email.",
+			settings,
+		)
+		return
+
+	latest_claim = frappe.db.get_value(
+		"Expense Claim",
+		{"employee": employee["name"], "docstatus": ["<", 2]},
+		"name",
+		order_by="creation desc",
+	)
+	if not latest_claim:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Please submit an Expense Claim first, then upload your receipt file/image here to attach it.",
+			settings,
+		)
+		return
+
+	from teams_integration.integrations.teams_bot import get_bot_access_token
+
+	token = get_bot_access_token(settings)
+	timeout = cint(settings.request_timeout_seconds) or 15
+	attached_names: list[str] = []
+
+	for att in attachments:
+		download_url = (att.get("content") or {}).get("downloadUrl") or att.get("contentUrl")
+		if not download_url:
+			continue
+		filename = (att.get("name") or "").strip() or "teams_receipt"
+		try:
+			headers = {"Authorization": f"Bearer {token}"} if "smba.trafficmanager.net" in download_url or "botframework.com" in download_url else {}
+			resp = requests.get(download_url, headers=headers, timeout=timeout)
+			if not resp.ok:
+				continue
+			file_doc = frappe.get_doc(
+				{
+					"doctype": "File",
+					"file_name": filename,
+					"attached_to_doctype": "Expense Claim",
+					"attached_to_name": latest_claim,
+					"content": resp.content,
+					"is_private": 1,
+				}
+			)
+			file_doc.insert(ignore_permissions=True)
+			attached_names.append(filename)
+		except Exception:
+			frappe.log_error(title="Teams Chat File Attach Error", message=frappe.get_traceback())
+
+	if attached_names:
+		frappe.db.commit()
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Attached **{', '.join(attached_names)}** to Expense Claim **{latest_claim}**.",
+			settings,
+		)
+	else:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not download the attached file from Teams. Please try uploading it again.",
+			settings,
+		)
+
+
 def _auto_submit_leave_workflow(doc) -> str | None:
 	"""Automatically advance a newly created Leave Application out of Draft via its active Workflow."""
 	from frappe.model.workflow import apply_workflow, get_transitions, get_workflow_name
