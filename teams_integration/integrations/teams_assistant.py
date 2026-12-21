@@ -1143,6 +1143,7 @@ def _build_expense_row_container(
 	idx: int,
 	exp_date: str,
 	choices: list[dict[str, str]],
+	upload_url: str = "",
 	visible: bool = True,
 ) -> dict[str, Any]:
 	"""Build one horizontal expense row (table-style) for the Apply Expense Claim Adaptive Card."""
@@ -1184,6 +1185,23 @@ def _build_expense_row_container(
 								"errorMessage": "Required",
 								"value": choices[0]["value"] if is_first else "",
 								"choices": choices,
+							}
+						],
+					},
+					{
+						"type": "Column",
+						"width": 2,
+						"verticalContentAlignment": "Center",
+						"items": [
+							{
+								"type": "ActionSet",
+								"actions": [
+									{
+										"type": "Action.OpenUrl",
+										"title": "📎 Attach",
+										"url": upload_url,
+									}
+								],
 							}
 						],
 					},
@@ -1296,13 +1314,14 @@ def _send_apply_expense_card(
 						"columns": [
 							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Expense Date *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
 							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Expense Claim Type *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Attach", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
 							{"type": "Column", "width": 3, "items": [{"type": "TextBlock", "text": "Description *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
 							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Amount (INR) *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
 						],
 					}
 				],
 			},
-			_build_expense_row_container(1, exp_date, choices, visible=True),
+			_build_expense_row_container(1, exp_date, choices, upload_url=upload_url, visible=True),
 			{
 				"type": "ActionSet",
 				"id": "add_row_btn_1",
@@ -1319,7 +1338,7 @@ def _send_apply_expense_card(
 					}
 				],
 			},
-			_build_expense_row_container(2, exp_date, choices, visible=False),
+			_build_expense_row_container(2, exp_date, choices, upload_url=upload_url, visible=False),
 			{
 				"type": "ActionSet",
 				"id": "add_row_btn_2",
@@ -1336,14 +1355,9 @@ def _send_apply_expense_card(
 					}
 				],
 			},
-			_build_expense_row_container(3, exp_date, choices, visible=False),
+			_build_expense_row_container(3, exp_date, choices, upload_url=upload_url, visible=False),
 		],
 		"actions": [
-			{
-				"type": "Action.OpenUrl",
-				"title": "📎 Attach File",
-				"url": upload_url,
-			},
 			{
 				"type": "Action.Submit",
 				"title": "Submit Expense Claim",

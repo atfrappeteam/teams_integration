@@ -57,25 +57,32 @@
 		btn.addEventListener("click", async () => {
 			btn.disabled = true;
 			btn.textContent = "Uploading...";
-			for (const file of input.files) {
-				const form = new FormData();
-				form.append("token", token);
-				form.append("file", file);
-				const res = await fetch("/api/method/teams_integration.integrations.teams_assistant.upload_expense_receipt", {
-					method: "POST",
-					body: form,
-				});
-				const data = await res.json();
-				if (data.message && data.message.ok) {
-					const li = document.createElement("li");
-					li.textContent = "✓ " + data.message.file_name;
-					list.appendChild(li);
-				} else {
-					alert("Upload failed for " + file.name);
+			try {
+				for (const file of input.files) {
+					const form = new FormData();
+					form.append("token", token);
+					form.append("file", file);
+					const res = await fetch("/api/method/teams_integration.integrations.teams_assistant.upload_expense_receipt", {
+						method: "POST",
+						body: form,
+					});
+					const text = await res.text();
+					let data = {};
+					try { data = JSON.parse(text); } catch (e) {}
+					if (res.ok && data.message && data.message.ok) {
+						const li = document.createElement("li");
+						li.textContent = "✓ " + data.message.file_name;
+						list.appendChild(li);
+					} else {
+						alert("Upload failed for " + file.name + ": " + (data.exception || data._server_messages || res.statusText));
+					}
 				}
+			} catch (err) {
+				alert("Upload error: " + err.message);
+			} finally {
+				input.value = "";
+				btn.textContent = "Upload Selected File(s)";
 			}
-			input.value = "";
-			btn.textContent = "Upload Selected File(s)";
 		});
 	</script>
 	{% endif %}
