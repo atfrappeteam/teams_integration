@@ -1382,18 +1382,26 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 		data = invoke_val.get("data") if isinstance(invoke_val.get("data"), dict) else invoke_val
 		upload_url = (data.get("upload_url") or "").strip() if isinstance(data, dict) else ""
 		if upload_url:
-			return {
-				"task": {
-					"type": "continue",
-					"value": {
-						"title": "Attach Expense Receipt",
-						"height": 420,
-						"width": 520,
-						"url": upload_url,
-						"fallbackUrl": upload_url,
-					},
-				}
-			}
+			from werkzeug.wrappers import Response
+
+			return Response(
+				json.dumps(
+					{
+						"task": {
+							"type": "continue",
+							"value": {
+								"title": "Attach Expense Receipt",
+								"height": 420,
+								"width": 520,
+								"url": upload_url,
+								"fallbackUrl": upload_url,
+							},
+						}
+					}
+				),
+				status=200,
+				mimetype="application/json",
+			)
 
 	file_attachments = [
 		att for att in (activity.get("attachments") or [])
