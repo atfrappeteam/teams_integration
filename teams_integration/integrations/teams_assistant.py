@@ -1733,21 +1733,6 @@ def upload_expense_receipt():
 	frappe.cache().set_value(cache_key, cached, expires_in_sec=3600)
 	frappe.db.commit()
 
-	if cached.get("service_url") and cached.get("conversation_id"):
-		try:
-			from teams_integration.integrations.teams_bot import get_teams_settings
-
-			settings = get_teams_settings()
-			if settings:
-				send_bot_text_reply(
-					cached["service_url"],
-					cached["conversation_id"],
-					f"📎 **{file_doc.file_name}** uploaded and ready to attach to your Expense Claim.",
-					settings,
-				)
-		except Exception:
-			pass
-
 	return {"ok": True, "file_name": file_doc.file_name, "files": files}
 
 
