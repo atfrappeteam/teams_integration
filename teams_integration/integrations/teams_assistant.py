@@ -64,6 +64,8 @@ def handle_quick_query(
 		_send_apply_leave_card(resolved_email, service_url, conversation_id, settings)
 	elif query == "apply_regularization":
 		_send_apply_regularization_card(resolved_email, service_url, conversation_id, settings)
+	elif query == "apply_expense":
+		_send_apply_expense_card(resolved_email, service_url, conversation_id, settings)
 	elif query == "team_availability":
 		_send_team_availability(resolved_email, nowdate(), service_url, conversation_id, settings)
 	else:
@@ -259,6 +261,26 @@ def handle_text_message(
 		return
 
 	if any(k in cleaned for k in ("expense", "expenses", "claim", "claims")):
+		if any(k in cleaned for k in ("need", "apply", "want", "submit", "create", "add", "request")):
+			if not _mentions_self(cleaned):
+				caller = _get_employee_for_user(resolved_email)
+				target_emp, err = _find_target_employee(raw_text, resolved_email)
+				if err or (target_emp and (not caller or target_emp["name"] != caller["name"])):
+					send_bot_text_reply(
+						service_url,
+						conversation_id,
+						"You can only apply for an expense claim under your own employee record.",
+						settings,
+					)
+					return
+			_send_apply_expense_card(
+				resolved_email,
+				service_url,
+				conversation_id,
+				settings,
+				default_date=target_date,
+			)
+			return
 		_handle_expense_query(raw_text, resolved_email, service_url, conversation_id, settings)
 		return
 
@@ -1084,6 +1106,290 @@ def _lock_submitted_regularization_card(
 		update_bot_adaptive_card(service_url, conversation_id, reply_to_id, card, settings)
 	except Exception:
 		frappe.log_error(title="Teams Lock Regularization Card Warning", message=frappe.get_traceback())
+
+
+def _send_apply_expense_card(
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	default_date: str | None = None,
+) -> None:
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee record linked to your email.",
+			settings,
+		)
+		return
+
+	expense_types = frappe.get_all("Expense Claim Type", pluck="name", order_by="name asc", limit=30)
+	if not expense_types:
+		send_bot_text_reply(service_url, conversation_id, "No Expense Claim Types are configured in ERPNext.", settings)
+		return
+
+	choices = [{"title": et, "value": et} for et in expense_types]
+	exp_date = default_date or nowdate()
+	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
+	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.5",
+		"body": [
+			{
+				"type": "Container",
+				"style": "accent",
+				"bleed": True,
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": "Apply Expense Claim",
+						"weight": "Bolder",
+						"size": "Large",
+						"color": "Accent",
+					},
+					{
+						"type": "TextBlock",
+						"text": subtitle_text,
+						"isSubtle": True,
+						"spacing": "None",
+						"size": "Small",
+						"wrap": True,
+					},
+				],
+			},
+			{
+				"type": "Container",
+				"spacing": "Medium",
+				"separator": True,
+				"items": [
+					{
+						"type": "Input.Date",
+						"id": "expense_date",
+						"label": "Expense Date",
+						"isRequired": True,
+						"errorMessage": "Expense Date is required.",
+						"value": exp_date,
+					},
+					{
+						"type": "Input.ChoiceSet",
+						"id": "expense_type",
+						"label": "Expense Claim Type",
+						"style": "compact",
+						"isRequired": True,
+						"errorMessage": "Expense Claim Type is required.",
+						"value": choices[0]["value"],
+						"choices": choices,
+					},
+					{
+						"type": "Input.Number",
+						"id": "amount",
+						"label": "Amount",
+						"isRequired": True,
+						"errorMessage": "Amount is required.",
+						"min": 1,
+						"placeholder": "Enter claimed amount",
+					},
+					{
+						"type": "Input.Text",
+						"id": "description",
+						"label": "Description",
+						"isRequired": True,
+						"errorMessage": "Description is required.",
+						"isMultiline": True,
+						"placeholder": "Enter expense details / reason",
+					},
+				],
+			},
+		],
+		"actions": [
+			{
+				"type": "Action.Submit",
+				"title": "Submit Expense Claim",
+				"style": "positive",
+				"data": {"action": "submit_expense_claim"},
+			}
+		],
+	}
+	_send_card(service_url, conversation_id, card, "Apply Expense Claim", settings)
+
+
+def handle_submit_expense_claim(
+	value: dict[str, Any],
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	reply_to_id: str | None = None,
+) -> None:
+	"""Create an Expense Claim from the Teams Adaptive Card."""
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee record linked to your email.",
+			settings,
+		)
+		return
+
+	expense_date = (value.get("expense_date") or "").strip()
+	expense_type = (value.get("expense_type") or "").strip()
+	amount = flt(value.get("amount"))
+	description = (value.get("description") or "").strip()
+
+	if not (expense_date and expense_type and amount > 0 and description):
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Please fill in all mandatory fields: Expense Date, Expense Claim Type, Amount (> 0), and Description.",
+			settings,
+		)
+		return
+
+	expense_approver = (
+		(frappe.db.get_value("Employee", employee["name"], "expense_approver") or "").strip()
+		or _resolve_employee_leave_approver(employee["name"])
+	)
+	if not expense_approver:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"No Expense Approver is configured on your Employee record. Please contact HR.",
+			settings,
+		)
+		return
+
+	original_user = frappe.session.user
+	created_name = None
+	workflow_state = None
+	try:
+		if resolved_email and frappe.db.exists("User", resolved_email):
+			frappe.set_user(resolved_email)
+		doc = frappe.get_doc(
+			{
+				"doctype": "Expense Claim",
+				"employee": employee["name"],
+				"expense_approver": expense_approver,
+				"posting_date": nowdate(),
+				"expenses": [
+					{
+						"expense_date": expense_date,
+						"expense_type": expense_type,
+						"amount": amount,
+						"sanctioned_amount": amount,
+						"description": description,
+					}
+				],
+				"remark": description,
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		created_name = doc.name
+		workflow_state = _auto_submit_leave_workflow(doc)
+		frappe.db.commit()
+	except Exception as exc:
+		frappe.log_error(title="Teams Apply Expense Claim Error", message=frappe.get_traceback())
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Could not create expense claim: {exc}",
+			settings,
+		)
+		return
+	finally:
+		frappe.set_user(original_user)
+
+	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
+	if reply_to_id:
+		_lock_submitted_expense_card(
+			employee=employee,
+			claim_name=created_name,
+			expense_date=expense_date,
+			expense_type=expense_type,
+			amount=amount,
+			description=description,
+			status_label=workflow_state or "Draft",
+			service_url=service_url,
+			conversation_id=conversation_id,
+			reply_to_id=reply_to_id,
+			settings=settings,
+		)
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		f"Expense Claim **{created_name}** ({expense_type}: {amount:,.2f} on {format_date(expense_date)}) has been submitted{state_suffix}.",
+		settings,
+	)
+
+
+def _lock_submitted_expense_card(
+	*,
+	employee: dict[str, Any],
+	claim_name: str,
+	expense_date: str,
+	expense_type: str,
+	amount: float,
+	description: str,
+	status_label: str,
+	service_url: str,
+	conversation_id: str,
+	reply_to_id: str,
+	settings,
+) -> None:
+	"""Replace the Apply Expense Claim card with a read-only summary."""
+	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
+	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.5",
+		"body": [
+			{
+				"type": "Container",
+				"style": "good",
+				"bleed": True,
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": "Expense Claim Submitted",
+						"weight": "Bolder",
+						"size": "Large",
+						"color": "Good",
+					},
+					{
+						"type": "TextBlock",
+						"text": subtitle_text,
+						"isSubtle": True,
+						"spacing": "None",
+						"size": "Small",
+						"wrap": True,
+					},
+				],
+			},
+			{
+				"type": "FactSet",
+				"spacing": "Medium",
+				"separator": True,
+				"facts": [
+					{"title": "Claim ID:", "value": claim_name},
+					{"title": "Status:", "value": status_label},
+					{"title": "Expense Date:", "value": format_date(expense_date)},
+					{"title": "Expense Type:", "value": expense_type},
+					{"title": "Amount:", "value": f"{amount:,.2f}"},
+					{"title": "Description:", "value": description},
+				],
+			},
+		],
+	}
+	try:
+		update_bot_adaptive_card(service_url, conversation_id, reply_to_id, card, settings)
+	except Exception:
+		frappe.log_error(title="Teams Lock Expense Card Warning", message=frappe.get_traceback())
 
 
 def _auto_submit_leave_workflow(doc) -> str | None:
