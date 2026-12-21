@@ -1114,79 +1114,90 @@ def _build_expense_row_container(
 	choices: list[dict[str, str]],
 	visible: bool = True,
 ) -> dict[str, Any]:
-	"""Build one expense row container for the Apply Expense Claim Adaptive Card."""
+	"""Build one horizontal expense row (table-style) for the Apply Expense Claim Adaptive Card."""
 	is_first = idx == 1
 	return {
 		"type": "Container",
 		"id": f"expense_row_{idx}",
 		"isVisible": visible,
 		"separator": True,
-		"spacing": "Medium",
+		"spacing": "Small",
 		"items": [
-			{
-				"type": "TextBlock",
-				"text": f"Expense Row {idx}",
-				"weight": "Bolder",
-				"size": "Small",
-				"color": "Accent",
-			},
 			{
 				"type": "ColumnSet",
 				"columns": [
 					{
 						"type": "Column",
-						"width": "stretch",
+						"width": 2,
 						"items": [
 							{
 								"type": "Input.Date",
 								"id": f"expense_date_{idx}",
-								"label": "Expense Date",
+								"label": "Expense Date" if is_first else "",
 								"isRequired": is_first,
-								"errorMessage": "Expense Date is required.",
+								"errorMessage": "Required",
 								"value": exp_date if is_first else "",
 							}
 						],
 					},
 					{
 						"type": "Column",
-						"width": "stretch",
+						"width": 2,
+						"items": [
+							{
+								"type": "Input.ChoiceSet",
+								"id": f"expense_type_{idx}",
+								"label": "Expense Claim Type" if is_first else "",
+								"style": "compact",
+								"isRequired": is_first,
+								"errorMessage": "Required",
+								"value": choices[0]["value"] if is_first else "",
+								"choices": choices,
+							}
+						],
+					},
+					{
+						"type": "Column",
+						"width": 2,
+						"items": [
+							{
+								"type": "Input.Text",
+								"id": f"attach_{idx}",
+								"label": "Attach" if is_first else "",
+								"placeholder": "File URL",
+							}
+						],
+					},
+					{
+						"type": "Column",
+						"width": 3,
+						"items": [
+							{
+								"type": "Input.Text",
+								"id": f"description_{idx}",
+								"label": "Description" if is_first else "",
+								"isRequired": is_first,
+								"errorMessage": "Required",
+								"placeholder": "Description",
+							}
+						],
+					},
+					{
+						"type": "Column",
+						"width": 2,
 						"items": [
 							{
 								"type": "Input.Number",
 								"id": f"amount_{idx}",
-								"label": "Amount (INR)",
+								"label": "Amount (INR)" if is_first else "",
 								"isRequired": is_first,
-								"errorMessage": "Amount is required.",
+								"errorMessage": "Required",
 								"min": 1,
 								"placeholder": "0.00",
 							}
 						],
 					},
 				],
-			},
-			{
-				"type": "Input.ChoiceSet",
-				"id": f"expense_type_{idx}",
-				"label": "Expense Claim Type",
-				"style": "compact",
-				"isRequired": is_first,
-				"errorMessage": "Expense Claim Type is required.",
-				"value": choices[0]["value"] if is_first else "",
-				"choices": choices,
-			},
-			{
-				"type": "Input.Text",
-				"id": f"description_{idx}",
-				"label": "Description",
-				"isRequired": is_first,
-				"errorMessage": "Description is required.",
-				"placeholder": "Enter expense description",
-			},
-			{
-				"type": "Input.Text",
-				"id": f"attach_{idx}",
-				"label": "Attach (Receipt URL / Note)",
-				"placeholder": "Optional receipt link or reference",
 			},
 		],
 	}
