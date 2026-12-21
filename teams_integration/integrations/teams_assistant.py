@@ -1108,6 +1108,90 @@ def _lock_submitted_regularization_card(
 		frappe.log_error(title="Teams Lock Regularization Card Warning", message=frappe.get_traceback())
 
 
+def _build_expense_row_container(
+	idx: int,
+	exp_date: str,
+	choices: list[dict[str, str]],
+	visible: bool = True,
+) -> dict[str, Any]:
+	"""Build one expense row container for the Apply Expense Claim Adaptive Card."""
+	is_first = idx == 1
+	return {
+		"type": "Container",
+		"id": f"expense_row_{idx}",
+		"isVisible": visible,
+		"separator": True,
+		"spacing": "Medium",
+		"items": [
+			{
+				"type": "TextBlock",
+				"text": f"Expense Row {idx}",
+				"weight": "Bolder",
+				"size": "Small",
+				"color": "Accent",
+			},
+			{
+				"type": "ColumnSet",
+				"columns": [
+					{
+						"type": "Column",
+						"width": "stretch",
+						"items": [
+							{
+								"type": "Input.Date",
+								"id": f"expense_date_{idx}",
+								"label": "Expense Date",
+								"isRequired": is_first,
+								"errorMessage": "Expense Date is required.",
+								"value": exp_date if is_first else "",
+							}
+						],
+					},
+					{
+						"type": "Column",
+						"width": "stretch",
+						"items": [
+							{
+								"type": "Input.Number",
+								"id": f"amount_{idx}",
+								"label": "Amount (INR)",
+								"isRequired": is_first,
+								"errorMessage": "Amount is required.",
+								"min": 1,
+								"placeholder": "0.00",
+							}
+						],
+					},
+				],
+			},
+			{
+				"type": "Input.ChoiceSet",
+				"id": f"expense_type_{idx}",
+				"label": "Expense Claim Type",
+				"style": "compact",
+				"isRequired": is_first,
+				"errorMessage": "Expense Claim Type is required.",
+				"value": choices[0]["value"] if is_first else "",
+				"choices": choices,
+			},
+			{
+				"type": "Input.Text",
+				"id": f"description_{idx}",
+				"label": "Description",
+				"isRequired": is_first,
+				"errorMessage": "Description is required.",
+				"placeholder": "Enter expense description",
+			},
+			{
+				"type": "Input.Text",
+				"id": f"attach_{idx}",
+				"label": "Attach (Receipt URL / Note)",
+				"placeholder": "Optional receipt link or reference",
+			},
+		],
+	}
+
+
 def _send_apply_expense_card(
 	resolved_email: str,
 	service_url: str,
@@ -1162,57 +1246,25 @@ def _send_apply_expense_card(
 					},
 				],
 			},
-			{
-				"type": "Container",
-				"spacing": "Medium",
-				"separator": True,
-				"items": [
-					{
-						"type": "Input.Date",
-						"id": "expense_date",
-						"label": "Expense Date",
-						"isRequired": True,
-						"errorMessage": "Expense Date is required.",
-						"value": exp_date,
-					},
-					{
-						"type": "Input.ChoiceSet",
-						"id": "expense_type",
-						"label": "Expense Claim Type",
-						"style": "compact",
-						"isRequired": True,
-						"errorMessage": "Expense Claim Type is required.",
-						"value": choices[0]["value"],
-						"choices": choices,
-					},
-					{
-						"type": "Input.Number",
-						"id": "amount",
-						"label": "Amount",
-						"isRequired": True,
-						"errorMessage": "Amount is required.",
-						"min": 1,
-						"placeholder": "Enter claimed amount",
-					},
-					{
-						"type": "Input.Text",
-						"id": "description",
-						"label": "Description",
-						"isRequired": True,
-						"errorMessage": "Description is required.",
-						"isMultiline": True,
-						"placeholder": "Enter expense details / reason",
-					},
-				],
-			},
+			_build_expense_row_container(1, exp_date, choices, visible=True),
+			_build_expense_row_container(2, exp_date, choices, visible=False),
+			_build_expense_row_container(3, exp_date, choices, visible=False),
 		],
 		"actions": [
+			{
+				"type": "Action.ToggleVisibility",
+				"title": "+ Add Row",
+				"targetElements": [
+					{"elementId": "expense_row_2", "isVisible": True},
+					{"elementId": "expense_row_3", "isVisible": True},
+				],
+			},
 			{
 				"type": "Action.Submit",
 				"title": "Submit Expense Claim",
 				"style": "positive",
 				"data": {"action": "submit_expense_claim"},
-			}
+			},
 		],
 	}
 	_send_card(service_url, conversation_id, card, "Apply Expense Claim", settings)
@@ -1226,7 +1278,7 @@ def handle_submit_expense_claim(
 	settings,
 	reply_to_id: str | None = None,
 ) -> None:
-	"""Create an Expense Claim from the Teams Adaptive Card."""
+	"""Create an Expense Claim (with 1–3 expense rows) from the Teams Adaptive Card."""
 	employee = _get_employee_for_user(resolved_email)
 	if not employee:
 		send_bot_text_reply(
@@ -1237,19 +1289,31 @@ def handle_submit_expense_claim(
 		)
 		return
 
-	expense_date = (value.get("expense_date") or "").strip()
-	expense_type = (value.get("expense_type") or "").strip()
-	amount = flt(value.get("amount"))
-	description = (value.get("description") or "").strip()
+	expense_rows: list[dict[str, Any]] = []
+	for idx in (1, 2, 3):
+		exp_date = (value.get(f"expense_date_{idx}") or "").strip()
+		exp_type = (value.get(f"expense_type_{idx}") or "").strip()
+		amount = flt(value.get(f"amount_{idx}"))
+		desc = (value.get(f"description_{idx}") or "").strip()
+		attach = (value.get(f"attach_{idx}") or "").strip()
 
-	if not (expense_date and expense_type and amount > 0 and description):
-		send_bot_text_reply(
-			service_url,
-			conversation_id,
-			"Please fill in all mandatory fields: Expense Date, Expense Claim Type, Amount (> 0), and Description.",
-			settings,
-		)
-		return
+		if idx == 1 or any([exp_date, exp_type, amount > 0, desc, attach]):
+			if not (exp_date and exp_type and amount > 0 and desc):
+				send_bot_text_reply(
+					service_url,
+					conversation_id,
+					f"Please fill in all mandatory fields for Expense Row {idx}: Expense Date, Expense Claim Type, Amount (> 0), and Description.",
+					settings,
+				)
+				return
+			row_data: dict[str, Any] = {
+				"expense_date": exp_date,
+				"expense_type": exp_type,
+				"amount": amount,
+				"sanctioned_amount": amount,
+				"description": f"{desc} ({attach})" if attach else desc,
+			}
+			expense_rows.append(row_data)
 
 	expense_approver = (
 		(frappe.db.get_value("Employee", employee["name"], "expense_approver") or "").strip()
@@ -1276,16 +1340,8 @@ def handle_submit_expense_claim(
 				"employee": employee["name"],
 				"expense_approver": expense_approver,
 				"posting_date": nowdate(),
-				"expenses": [
-					{
-						"expense_date": expense_date,
-						"expense_type": expense_type,
-						"amount": amount,
-						"sanctioned_amount": amount,
-						"description": description,
-					}
-				],
-				"remark": description,
+				"expenses": expense_rows,
+				"remark": expense_rows[0]["description"],
 			}
 		)
 		doc.insert(ignore_permissions=True)
@@ -1304,15 +1360,14 @@ def handle_submit_expense_claim(
 	finally:
 		frappe.set_user(original_user)
 
+	total_amount = sum(flt(r["amount"]) for r in expense_rows)
 	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
 	if reply_to_id:
 		_lock_submitted_expense_card(
 			employee=employee,
 			claim_name=created_name,
-			expense_date=expense_date,
-			expense_type=expense_type,
-			amount=amount,
-			description=description,
+			expense_rows=expense_rows,
+			total_amount=total_amount,
 			status_label=workflow_state or "Draft",
 			service_url=service_url,
 			conversation_id=conversation_id,
@@ -1322,7 +1377,7 @@ def handle_submit_expense_claim(
 	send_bot_text_reply(
 		service_url,
 		conversation_id,
-		f"Expense Claim **{created_name}** ({expense_type}: {amount:,.2f} on {format_date(expense_date)}) has been submitted{state_suffix}.",
+		f"Expense Claim **{created_name}** ({len(expense_rows)} item(s), Total: INR {total_amount:,.2f}) has been submitted{state_suffix}.",
 		settings,
 	)
 
@@ -1331,19 +1386,44 @@ def _lock_submitted_expense_card(
 	*,
 	employee: dict[str, Any],
 	claim_name: str,
-	expense_date: str,
-	expense_type: str,
-	amount: float,
-	description: str,
+	expense_rows: list[dict[str, Any]],
+	total_amount: float,
 	status_label: str,
 	service_url: str,
 	conversation_id: str,
 	reply_to_id: str,
 	settings,
 ) -> None:
-	"""Replace the Apply Expense Claim card with a read-only summary."""
+	"""Replace the Apply Expense Claim card with a read-only table summary."""
 	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
 	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
+
+	table_rows: list[dict[str, Any]] = [
+		{
+			"type": "TableRow",
+			"style": "accent",
+			"cells": [
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Date", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Type", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Description", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Amount", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+			],
+		}
+	]
+	for idx, row in enumerate(expense_rows):
+		table_rows.append(
+			{
+				"type": "TableRow",
+				"style": "emphasis" if idx % 2 == 1 else "default",
+				"cells": [
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": format_date(row["expense_date"]), "size": "Small"}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": row["expense_type"], "size": "Small", "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": row["description"], "size": "Small", "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": f"{flt(row['amount']):,.2f}", "size": "Small", "weight": "Bolder", "horizontalAlignment": "Right"}]},
+				],
+			}
+		)
+
 	card = {
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",
@@ -1378,11 +1458,17 @@ def _lock_submitted_expense_card(
 				"facts": [
 					{"title": "Claim ID:", "value": claim_name},
 					{"title": "Status:", "value": status_label},
-					{"title": "Expense Date:", "value": format_date(expense_date)},
-					{"title": "Expense Type:", "value": expense_type},
-					{"title": "Amount:", "value": f"{amount:,.2f}"},
-					{"title": "Description:", "value": description},
+					{"title": "Total (INR):", "value": f"{total_amount:,.2f}"},
 				],
+			},
+			{
+				"type": "Table",
+				"spacing": "Medium",
+				"firstRowAsHeader": True,
+				"showGridLines": True,
+				"gridStyle": "accent",
+				"columns": [{"width": 2}, {"width": 2}, {"width": 3}, {"width": 2}],
+				"rows": table_rows,
 			},
 		],
 	}
