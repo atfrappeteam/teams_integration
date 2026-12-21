@@ -46,6 +46,7 @@
 		const btn = document.getElementById("uploadBtn");
 		const list = document.getElementById("fileList");
 		const token = {{ token | tojson }};
+		const csrfToken = {{ csrf_token | tojson }};
 
 		input.addEventListener("change", () => {
 			btn.disabled = !input.files.length;
@@ -64,6 +65,7 @@
 					form.append("file", file);
 					const res = await fetch("/api/method/teams_integration.integrations.teams_assistant.upload_expense_receipt", {
 						method: "POST",
+						headers: { "X-Frappe-CSRF-Token": csrfToken },
 						body: form,
 					});
 					const text = await res.text();
@@ -74,7 +76,8 @@
 						li.textContent = "✓ " + data.message.file_name;
 						list.appendChild(li);
 					} else {
-						alert("Upload failed for " + file.name + ": " + (data.exception || data._server_messages || res.statusText));
+						const errDetail = data.exception || data._server_messages || `HTTP ${res.status} ${text.slice(0, 150)}`;
+						alert("Upload failed for " + file.name + ": " + errDetail);
 					}
 				}
 			} catch (err) {

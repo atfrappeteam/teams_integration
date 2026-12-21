@@ -12,6 +12,7 @@ def get_context(context):
 	token = (frappe.form_dict.get("token") or "").strip()
 	context.no_cache = 1
 	context.token = token
+	context.csrf_token = frappe.sessions.get_csrf_token()
 	context.valid = False
 	context.files = []
 
