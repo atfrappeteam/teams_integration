@@ -1199,6 +1199,7 @@ def _build_expense_row_container(
 									{
 										"type": "Action.Submit",
 										"title": "📎 Attach",
+										"associatedInputs": "none",
 										"data": {
 											"msteams": {"type": "task/fetch"},
 											"action": "open_expense_upload",
