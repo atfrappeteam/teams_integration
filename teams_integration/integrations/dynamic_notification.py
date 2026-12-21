@@ -29,6 +29,11 @@ from frappe.model.workflow import (
 )
 from frappe.utils import cint, now_datetime
 
+from teams_integration.integrations.approval_cost_center import (
+	get_cost_center_context,
+	get_cost_center_selection,
+	validate_and_apply_cost_center,
+)
 from teams_integration.integrations.leave_approval import (
 	ACTION_TO_STATUS,
 	add_teams_decision_comment,
@@ -46,6 +51,7 @@ from teams_integration.integrations.power_automate import (
 from teams_integration.integrations.teams_bot import (
 	_build_adaptive_card,
 	_build_approval_card_actions,
+	_cost_center_input_elements,
 	_table_cell,
 	build_attendance_regularization_approval_card,
 	build_attendance_regularization_resolved_card,
@@ -750,6 +756,11 @@ def build_rule_payload(config, entry, doc, settings, recipients: list[dict]) -> 
 	}
 	if cint(config.get("show_approve_reject")):
 		payload["decision"] = _decision_payload(config, doc, settings)
+		payload["cost_center"] = get_cost_center_context(
+			doc,
+			target_status="Approved",
+			submits_without_workflow=bool(cint(config.get("submit_on_approve"))),
+		)
 	return payload
 
 
@@ -816,6 +827,8 @@ def build_rule_card(payload: dict) -> dict:
 		)
 
 	body_extra.extend(_table_elements(payload.get("tables") or []))
+	if payload.get("decision") and payload.get("cost_center"):
+		body_extra.extend(_cost_center_input_elements(payload["cost_center"]))
 
 	decided = payload.get("decided") or {}
 	if decided:
@@ -947,6 +960,7 @@ def process_document_decision(
 	rejection_reason: str | None = None,
 	comments: str | None = None,
 	rule: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 	verify_secret: bool = True,
 ) -> dict:
 	"""Approve or Reject a document from a Teams Notification Rule card.
@@ -989,7 +1003,14 @@ def process_document_decision(
 	try:
 		frappe.set_user(approver_user)
 		outcome = _apply_rule_decision(
-			config, doc, target_status, approver_user, action_time, reason, extra_comments
+			config,
+			doc,
+			target_status,
+			approver_user,
+			action_time,
+			reason,
+			extra_comments,
+			cost_center=cost_center,
 		)
 	finally:
 		frappe.set_user(original_user)
@@ -1128,7 +1149,16 @@ def _allowed_workflow_transitions(doc) -> list[dict]:
 	return allowed
 
 
-def _apply_rule_decision(config, doc, target_status, approver_user, action_time, reason, comments):
+def _apply_rule_decision(
+	config,
+	doc,
+	target_status,
+	approver_user,
+	action_time,
+	reason,
+	comments,
+	cost_center: str | dict[str, str] | None = None,
+):
 	"""Apply the decision: advance the DocType's Workflow one layer, or write the configured status.
 
 	When the DocType has an active Workflow the card never decides on its own
@@ -1168,6 +1198,12 @@ def _apply_rule_decision(config, doc, target_status, approver_user, action_time,
 				"docstatus": cint(doc.get("docstatus")),
 			}
 
+	validate_and_apply_cost_center(
+		doc,
+		cost_center,
+		target_status=target_status,
+		submits_without_workflow=bool(cint(config.get("submit_on_approve"))),
+	)
 	apply_teams_audit_fields(doc, target_status, approver_user, action_time, reason)
 	doc.flags.ignore_permissions = True
 
@@ -1213,6 +1249,7 @@ def handle_rule_card_action(
 			rejection_reason=value.get("rejection_reason"),
 			comments=value.get("comments"),
 			rule=value.get("rule"),
+			cost_center=get_cost_center_selection(value),
 			verify_secret=False,
 		)
 	except Exception as exc:

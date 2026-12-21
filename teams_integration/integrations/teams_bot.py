@@ -532,6 +532,51 @@ def _build_adaptive_card(
 	}
 
 
+def _cost_center_input_elements(context: dict[str, Any] | None) -> list[dict[str, Any]]:
+	"""Adaptive Card input(s) asking the final approver for Cost Center(s).
+
+	Documents with child rows (e.g. Expense Claim) get one required picker per
+	row; other documents get a single document-level picker.
+	"""
+	context = context or {}
+	options = context.get("options") or []
+	if not options:
+		return []
+
+	choices = [
+		{"title": option.get("title") or option.get("value"), "value": option.get("value")}
+		for option in options
+	]
+	base = {
+		"type": "Input.ChoiceSet",
+		"isRequired": bool(context.get("required", True)),
+		"style": "compact",
+		"placeholder": "Select Cost Center",
+		"errorMessage": "Cost Center is required.",
+		"choices": choices,
+	}
+	rows = context.get("rows") or []
+	if rows:
+		return [
+			{
+				**base,
+				"id": row.get("fieldname") or f"cost_center_row_{idx}",
+				"label": row.get("label") or context.get("title") or "Cost Center",
+				"value": (row.get("default") or "").strip(),
+			}
+			for idx, row in enumerate(rows, start=1)
+		]
+
+	return [
+		{
+			**base,
+			"id": context.get("fieldname") or "cost_center",
+			"label": context.get("title") or "Cost Center",
+			"value": (context.get("default") or "").strip(),
+		}
+	]
+
+
 def _build_approval_card_actions(
 	*,
 	approve_data: dict[str, Any],
@@ -648,6 +693,9 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		except Exception:
 			pass
 
+	cost_center_elements = (
+		_cost_center_input_elements(payload.get("cost_center")) if decision else []
+	)
 	return _build_adaptive_card(
 		title="Leave Approval Request",
 		subtitle=f"{payload['employee_name']} • {role_line}",
@@ -661,6 +709,7 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		],
 		facts=facts,
 		actions=actions,
+		extra_body=cost_center_elements or None,
 		print_document=("Leave Application", leave_name),
 	)
 
@@ -682,6 +731,8 @@ def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
 	]
 	if reason:
 		facts.append({"title": "Rejection Reason:", "value": reason})
+	if (doc.get("cost_center") or "").strip():
+		facts.append({"title": "Cost Center:", "value": doc.cost_center})
 
 	return _build_adaptive_card(
 		title=f"Leave Application {status}",
@@ -772,6 +823,9 @@ def extract_expense_items(doc, base_url: str = "", limit: int = 15) -> list[dict
 				"expense_date": str(exp_date) if exp_date else "",
 				"expense_date_formatted": formatdate(exp_date, "dd-MMM-yyyy") if exp_date else "-",
 				"expense_type": (getattr(row, "expense_type", None) or "").strip() or "-",
+				"cost_center": (
+					getattr(row, "cost_center", None) or getattr(doc, "cost_center", None) or ""
+				).strip(),
 				"custom_attach": attach,
 				"custom_attach_url": attach_url,
 				"description": _clean_expense_description(getattr(row, "description", None)),
@@ -805,13 +859,13 @@ def _build_expense_items_table(
 	if not items:
 		return []
 
-	headers = ["Date", "Type", "File", "Description", "Amount", "Sanct."]
+	headers = ["Date", "Type", "Cost Center", "Attach", "Description", "Amount"]
 	rows: list[dict[str, Any]] = [
 		{
 			"type": "TableRow",
 			"style": "accent",
 			"cells": [
-				_table_cell(h, bold=True, align="Right" if h in ("Amount", "Sanct.") else "Left")
+				_table_cell(h, bold=True, align="Right" if h == "Amount" else "Left")
 				for h in headers
 			],
 		}
@@ -827,10 +881,10 @@ def _build_expense_items_table(
 				"cells": [
 					_table_cell(item.get("expense_date_formatted") or "-"),
 					_table_cell(item.get("expense_type") or "-"),
+					_table_cell(item.get("cost_center") or "-"),
 					_table_cell(attach_text),
 					_table_cell(item.get("description") or "-"),
 					_table_cell(f"{prefix}{flt(item.get('amount'))}", align="Right"),
-					_table_cell(f"{prefix}{flt(item.get('sanctioned_amount'))}", align="Right"),
 				],
 			}
 		)
@@ -852,9 +906,9 @@ def _build_expense_items_table(
 			"columns": [
 				{"width": 2},
 				{"width": 2},
+				{"width": 2},
 				{"width": 1},
 				{"width": 3},
-				{"width": 2},
 				{"width": 2},
 			],
 			"rows": rows,
@@ -899,6 +953,10 @@ def build_expense_claim_approval_card(payload: dict[str, Any], *, decision: dict
 		reject_placeholder="Enter reason for rejecting this expense claim...",
 		open_url=payload["expense_claim_url"],
 	)
+	cost_center_elements = (
+		_cost_center_input_elements(payload.get("cost_center")) if decision else []
+	)
+	extra_body = [*(expense_table or []), *cost_center_elements]
 	return _build_adaptive_card(
 		title="New Expense Claim Approval Request",
 		subtitle=f"{claim_name} • {dept}",
@@ -911,7 +969,7 @@ def build_expense_claim_approval_card(payload: dict[str, Any], *, decision: dict
 			("Grand Total", f"{prefix}{payload['grand_total']}"),
 		],
 		facts=facts,
-		extra_body=expense_table,
+		extra_body=extra_body or None,
 		actions=actions,
 		version="1.5" if expense_table else "1.4",
 		print_document=("Expense Claim", claim_name),
@@ -949,6 +1007,8 @@ def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 	]
 	if reason:
 		facts.append({"title": "Rejection Reason:", "value": reason})
+	if (doc.get("cost_center") or "").strip():
+		facts.append({"title": "Cost Center:", "value": doc.cost_center})
 
 	all_rows = doc.get("expenses") or []
 	expense_table = _build_expense_items_table(
@@ -1063,6 +1123,9 @@ def build_attendance_regularization_approval_card(payload: dict[str, Any], *, de
 		reject_placeholder="Enter reason for rejecting this regularization...",
 		open_url=payload["attendance_regularization_url"],
 	)
+	cost_center_elements = (
+		_cost_center_input_elements(payload.get("cost_center")) if decision else []
+	)
 	return _build_adaptive_card(
 		title="New Attendance Regularization Request",
 		subtitle=f"{reg_name} • {payload.get('department') or payload.get('attendance_type') or 'Attendance'}",
@@ -1075,6 +1138,7 @@ def build_attendance_regularization_approval_card(payload: dict[str, Any], *, de
 			("Attendance Status", attendance_status),
 		],
 		facts=facts,
+		extra_body=cost_center_elements or None,
 		actions=actions,
 		print_document=("Attendance Regularization", reg_name),
 	)
@@ -1100,6 +1164,8 @@ def build_attendance_regularization_resolved_card(doc, settings) -> dict[str, An
 	]
 	if reason:
 		facts.append({"title": "Rejection Reason:", "value": reason})
+	if (doc.get("cost_center") or "").strip():
+		facts.append({"title": "Cost Center:", "value": doc.cost_center})
 
 	return _build_adaptive_card(
 		title=f"Attendance Regularization {state}",
@@ -1322,7 +1388,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				doctype="Leave Application",
 			)
 
-	if isinstance(value, dict) and value.get("action") in ("quick_query", "submit_leave_request", "submit_attendance_regularization"):
+	if isinstance(value, dict) and value.get("action") in ("quick_query", "submit_leave_request", "submit_attendance_regularization", "submit_expense_claim"):
 		if not resolved_email:
 			send_bot_text_reply(
 				service_url,
@@ -1334,6 +1400,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 		from teams_integration.integrations.teams_assistant import (
 			handle_quick_query,
 			handle_submit_attendance_regularization,
+			handle_submit_expense_claim,
 			handle_submit_leave_request,
 		)
 
@@ -1355,6 +1422,15 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				settings=settings,
 				reply_to_id=(activity.get("replyToId") or "").strip() or None,
 			)
+		elif value.get("action") == "submit_expense_claim":
+			handle_submit_expense_claim(
+				value=value,
+				resolved_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+				reply_to_id=(activity.get("replyToId") or "").strip() or None,
+			)
 		else:
 			handle_submit_leave_request(
 				value=value,
@@ -1367,6 +1443,51 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 		return {"ok": True}
 
 	activity_type = (activity.get("type") or "").lower()
+	if activity_type == "invoke" and (activity.get("name") or "").lower() == "task/fetch":
+		invoke_val = activity.get("value") or {}
+		data = invoke_val.get("data") if isinstance(invoke_val.get("data"), dict) else invoke_val
+		upload_url = (data.get("upload_url") or "").strip() if isinstance(data, dict) else ""
+		if upload_url:
+			from werkzeug.wrappers import Response
+
+			return Response(
+				json.dumps(
+					{
+						"task": {
+							"type": "continue",
+							"value": {
+								"title": "Attach Expense Receipt",
+								"height": 420,
+								"width": 520,
+								"url": upload_url,
+								"fallbackUrl": upload_url,
+							},
+						}
+					}
+				),
+				status=200,
+				mimetype="application/json",
+			)
+
+	file_attachments = [
+		att for att in (activity.get("attachments") or [])
+		if isinstance(att, dict)
+		and att.get("contentType") not in ("text/html", "application/vnd.microsoft.card.adaptive")
+		and (att.get("contentUrl") or (att.get("content") or {}).get("downloadUrl"))
+	]
+	if activity_type == "message" and file_attachments and resolved_email:
+		from teams_integration.integrations.teams_assistant import handle_chat_attachments
+
+		handle_chat_attachments(
+			attachments=file_attachments,
+			resolved_email=resolved_email,
+			service_url=service_url,
+			conversation_id=conversation_id,
+			settings=settings,
+		)
+		if not text:
+			return {"ok": True}
+
 	if activity_type == "message" and text:
 		if resolved_email:
 			from teams_integration.integrations.teams_assistant import handle_text_message
@@ -1474,6 +1595,11 @@ def _build_welcome_card(first_name: str, bot_name: str = "TeamKlick") -> dict[st
 			},
 			{
 				"type": "Action.Submit",
+				"title": "Apply Expense Claim",
+				"data": {"action": "quick_query", "query": "apply_expense"},
+			},
+			{
+				"type": "Action.Submit",
 				"title": "Team Availability",
 				"data": {"action": "quick_query", "query": "team_availability"},
 			},
@@ -1520,6 +1646,8 @@ def _handle_card_action(
 	from teams_integration.integrations.expense_claim_approval import execute_expense_claim_decision
 	from teams_integration.integrations.leave_approval import ACTION_TO_STATUS, execute_leave_decision
 
+	from teams_integration.integrations.approval_cost_center import get_cost_center_selection
+
 	if doctype == "Attendance Regularization":
 		docname = (value.get("attendance_regularization") or "").strip()
 		executor = execute_attendance_regularization_decision
@@ -1548,6 +1676,7 @@ def _handle_card_action(
 			target_status=target_status,
 			approver_email=responder_email,
 			rejection_reason=value.get("rejection_reason"),
+			cost_center=get_cost_center_selection(value),
 			verify_secret=False,
 		)
 	except Exception as exc:

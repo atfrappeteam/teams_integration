@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Upload Expense Receipt</title>
+	<script src="https://res.cdn.office.net/teams-js/2.22.0/js/MicrosoftTeams.min.js"></script>
+	<style>
+		body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f3f4f6; margin: 0; padding: 24px; color: #1f2937; }
+		.card { max-width: 480px; margin: 24px auto; background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 4px 16px rgba(0,0,0,0.08); }
+		h2 { margin: 0 0 6px; font-size: 20px; color: #464eb8; }
+		p.sub { margin: 0 0 18px; font-size: 13px; color: #6b7280; }
+		.dropzone { border: 2px dashed #c7d2fe; border-radius: 10px; padding: 28px 16px; text-align: center; background: #f8fafc; cursor: pointer; }
+		.dropzone:hover { border-color: #464eb8; background: #eef2ff; }
+		input[type="file"] { display: none; }
+		.btn { display: inline-block; margin-top: 14px; padding: 10px 18px; background: #464eb8; color: #fff; border: none; border-radius: 6px; font-size: 14px; font-weight: 600; cursor: pointer; }
+		.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+		.list { margin-top: 18px; padding: 0; list-style: none; }
+		.list li { padding: 8px 12px; background: #ecfdf5; color: #065f46; border-radius: 6px; font-size: 13px; margin-bottom: 6px; }
+		.err { color: #b91c1c; background: #fef2f2; padding: 12px; border-radius: 8px; font-size: 14px; }
+	</style>
+</head>
+<body>
+	<div class="card">
+		<h2>Attach Expense Receipt</h2>
+		{% if not valid %}
+			<div class="err">This upload link is invalid or expired. Please request a new Expense Claim card in Microsoft Teams.</div>
+		{% else %}
+			<p class="sub">Upload receipt images or PDFs. Once uploaded, return to Microsoft Teams and click <strong>Submit Expense Claim</strong>.</p>
+			<label class="dropzone" for="fileInput">
+				<div>Click here to choose a file or image from your device</div>
+				<input id="fileInput" type="file" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx">
+			</label>
+			<div>
+				<button id="uploadBtn" class="btn" disabled>Upload Selected File(s)</button>
+			</div>
+			<ul id="fileList" class="list">
+				{% for f in files %}
+					<li>✓ {{ f.file_name }}</li>
+				{% endfor %}
+			</ul>
+		{% endif %}
+	</div>
+	{% if valid %}
+	<script>
+		const input = document.getElementById("fileInput");
+		const btn = document.getElementById("uploadBtn");
+		const list = document.getElementById("fileList");
+		const token = {{ token | tojson }};
+		const csrfToken = {{ csrf_token | tojson }};
+		if (window.microsoftTeams && microsoftTeams.app) {
+			microsoftTeams.app.initialize().catch(() => {});
+		}
+
+		input.addEventListener("change", () => {
+			btn.disabled = !input.files.length;
+			if (input.files.length) {
+				btn.textContent = `Upload ${input.files.length} File(s)`;
+			}
+		});
+
+		btn.addEventListener("click", async () => {
+			btn.disabled = true;
+			btn.textContent = "Uploading...";
+			try {
+				for (const file of input.files) {
+					const form = new FormData();
+					form.append("token", token);
+					form.append("file", file);
+					const res = await fetch("/api/method/teams_integration.integrations.teams_assistant.upload_expense_receipt", {
+						method: "POST",
+						headers: { "X-Frappe-CSRF-Token": csrfToken },
+						body: form,
+					});
+					const text = await res.text();
+					let data = {};
+					try { data = JSON.parse(text); } catch (e) {}
+					if (res.ok && data.message && data.message.ok) {
+						const li = document.createElement("li");
+						li.textContent = "✓ " + data.message.file_name + " uploaded";
+						list.appendChild(li);
+						btn.textContent = "✓ Uploaded!";
+						setTimeout(() => {
+							if (window.microsoftTeams && microsoftTeams.dialog && microsoftTeams.dialog.url) {
+								microsoftTeams.dialog.url.submit();
+							} else {
+								window.close();
+							}
+						}, 700);
+					} else {
+						const errDetail = data.exception || data._server_messages || `HTTP ${res.status} ${text.slice(0, 150)}`;
+						alert("Upload failed for " + file.name + ": " + errDetail);
+					}
+				}
+			} catch (err) {
+				alert("Upload error: " + err.message);
+			} finally {
+				input.value = "";
+				btn.textContent = "Upload Selected File(s)";
+			}
+		});
+	</script>
+	{% endif %}
+</body>
+</html>

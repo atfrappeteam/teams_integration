@@ -23,6 +23,7 @@ def approve_leave_application(
 	leave_application: str,
 	approver_email: str | None = None,
 	comments: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ) -> dict:
 	"""Approve and submit an Open Leave Application from Microsoft Teams / Power Automate."""
 	return execute_leave_decision(
@@ -30,6 +31,7 @@ def approve_leave_application(
 		target_status="Approved",
 		approver_email=approver_email,
 		comments=comments,
+		cost_center=cost_center,
 	)
 
 
@@ -55,6 +57,7 @@ def process_leave_decision(
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 ) -> dict:
 	"""Unified endpoint accepting action='Approve' or 'Reject'."""
 	normalized = (action or "").strip().lower()
@@ -68,6 +71,7 @@ def process_leave_decision(
 		approver_email=approver_email,
 		rejection_reason=rejection_reason,
 		comments=comments,
+		cost_center=cost_center,
 	)
 
 
@@ -77,6 +81,7 @@ def execute_leave_decision(
 	approver_email: str | None = None,
 	rejection_reason: str | None = None,
 	comments: str | None = None,
+	cost_center: str | dict[str, str] | None = None,
 	verify_secret: bool = True,
 ) -> dict:
 	settings = _validate_settings_and_secret(verify_secret=verify_secret)
@@ -129,6 +134,7 @@ def execute_leave_decision(
 			action_time=action_time,
 			reason=reason,
 			comments=extra_comments,
+			cost_center=cost_center,
 		)
 	finally:
 		frappe.set_user(original_user)
@@ -395,7 +401,18 @@ def _apply_decision_to_doc(
 	action_time,
 	reason: str,
 	comments: str,
+	cost_center: str | dict[str, str] | None = None,
 ):
+	from teams_integration.integrations.approval_cost_center import (
+		validate_and_apply_cost_center,
+	)
+
+	validate_and_apply_cost_center(
+		doc,
+		cost_center,
+		target_status=target_status,
+		submits_without_workflow=True,
+	)
 	apply_teams_audit_fields(doc, target_status, approver_user, action_time, reason)
 	doc.flags.ignore_permissions = True
 

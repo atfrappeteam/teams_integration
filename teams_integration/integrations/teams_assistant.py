@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 from datetime import datetime
 from typing import Any
 
@@ -64,6 +65,8 @@ def handle_quick_query(
 		_send_apply_leave_card(resolved_email, service_url, conversation_id, settings)
 	elif query == "apply_regularization":
 		_send_apply_regularization_card(resolved_email, service_url, conversation_id, settings)
+	elif query == "apply_expense":
+		_send_apply_expense_card(resolved_email, service_url, conversation_id, settings)
 	elif query == "team_availability":
 		_send_team_availability(resolved_email, nowdate(), service_url, conversation_id, settings)
 	else:
@@ -259,6 +262,26 @@ def handle_text_message(
 		return
 
 	if any(k in cleaned for k in ("expense", "expenses", "claim", "claims")):
+		if any(k in cleaned for k in ("need", "apply", "want", "submit", "create", "add", "request")):
+			if not _mentions_self(cleaned):
+				caller = _get_employee_for_user(resolved_email)
+				target_emp, err = _find_target_employee(raw_text, resolved_email)
+				if err or (target_emp and (not caller or target_emp["name"] != caller["name"])):
+					send_bot_text_reply(
+						service_url,
+						conversation_id,
+						"You can only apply for an expense claim under your own employee record.",
+						settings,
+					)
+					return
+			_send_apply_expense_card(
+				resolved_email,
+				service_url,
+				conversation_id,
+				settings,
+				default_date=target_date,
+			)
+			return
 		_handle_expense_query(raw_text, resolved_email, service_url, conversation_id, settings)
 		return
 
@@ -600,6 +623,21 @@ def handle_submit_leave_request(
 		)
 		doc.insert(ignore_permissions=True)
 		created_name = doc.name
+
+		upload_token = (value.get("upload_token") or "").strip()
+		if upload_token:
+			cache_key = f"teams_expense_upload:{upload_token}"
+			cached = frappe.cache().get_value(cache_key) or {}
+			for file_info in cached.get("files") or []:
+				file_name_id = file_info.get("name")
+				if file_name_id and frappe.db.exists("File", file_name_id):
+					frappe.db.set_value(
+						"File",
+						file_name_id,
+						{"attached_to_doctype": "Expense Claim", "attached_to_name": created_name},
+					)
+			frappe.cache().delete_value(cache_key)
+
 		workflow_state = _auto_submit_leave_workflow(doc)
 		frappe.db.commit()
 	except Exception as exc:
@@ -614,7 +652,7 @@ def handle_submit_leave_request(
 	finally:
 		frappe.set_user(original_user)
 
-	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
+	state_suffix = f" (Status: **{workflow_state or 'Open'}**)"
 	if reply_to_id:
 		_lock_submitted_leave_card(
 			employee=employee,
@@ -632,7 +670,11 @@ def handle_submit_leave_request(
 	send_bot_text_reply(
 		service_url,
 		conversation_id,
-		f"Leave request **{created_name}** ({leave_type}: {format_date(from_date)} to {format_date(to_date)}) has been submitted{state_suffix}.",
+		(
+			f"Leave Application **{created_name}** ({leave_type}, "
+			f"{flt(doc.total_leave_days):g} day(s): {format_date(from_date)} to {format_date(to_date)}) "
+			f"has been submitted{state_suffix}."
+		),
 		settings,
 	)
 
@@ -979,6 +1021,21 @@ def handle_submit_attendance_regularization(
 		doc = frappe.get_doc(payload)
 		doc.insert(ignore_permissions=True)
 		created_name = doc.name
+
+		upload_token = (value.get("upload_token") or "").strip()
+		if upload_token:
+			cache_key = f"teams_expense_upload:{upload_token}"
+			cached = frappe.cache().get_value(cache_key) or {}
+			for file_info in cached.get("files") or []:
+				file_name_id = file_info.get("name")
+				if file_name_id and frappe.db.exists("File", file_name_id):
+					frappe.db.set_value(
+						"File",
+						file_name_id,
+						{"attached_to_doctype": "Expense Claim", "attached_to_name": created_name},
+					)
+			frappe.cache().delete_value(cache_key)
+
 		workflow_state = _auto_submit_leave_workflow(doc)
 		frappe.db.commit()
 	except Exception as exc:
@@ -993,7 +1050,7 @@ def handle_submit_attendance_regularization(
 	finally:
 		frappe.set_user(original_user)
 
-	state_suffix = f" (Status: **{workflow_state}**)" if workflow_state else ""
+	state_suffix = f" (Status: **{workflow_state or 'Open'}**)"
 	if reply_to_id:
 		_lock_submitted_regularization_card(
 			employee=employee,
@@ -1013,7 +1070,11 @@ def handle_submit_attendance_regularization(
 	send_bot_text_reply(
 		service_url,
 		conversation_id,
-		f"Attendance Regularization **{created_name}** ({format_date(from_date)} to {format_date(to_date)}) has been submitted{state_suffix}.",
+		(
+			f"Attendance Regularization **{created_name}** "
+			f"({format_date(from_date)} to {format_date(to_date)}, {attendance_status}) "
+			f"has been submitted{state_suffix}."
+		),
 		settings,
 	)
 
@@ -1084,6 +1145,604 @@ def _lock_submitted_regularization_card(
 		update_bot_adaptive_card(service_url, conversation_id, reply_to_id, card, settings)
 	except Exception:
 		frappe.log_error(title="Teams Lock Regularization Card Warning", message=frappe.get_traceback())
+
+
+def _build_expense_row_container(
+	idx: int,
+	exp_date: str,
+	choices: list[dict[str, str]],
+	upload_url: str = "",
+	visible: bool = True,
+) -> dict[str, Any]:
+	"""Build one horizontal expense row (table-style) for the Apply Expense Claim Adaptive Card."""
+	is_first = idx == 1
+	return {
+		"type": "Container",
+		"id": f"expense_row_{idx}",
+		"isVisible": visible,
+		"separator": True,
+		"spacing": "Small",
+		"items": [
+			{
+				"type": "ColumnSet",
+				"columns": [
+					{
+						"type": "Column",
+						"width": 2,
+						"verticalContentAlignment": "Center",
+						"items": [
+							{
+								"type": "Input.Date",
+								"id": f"expense_date_{idx}",
+								"isRequired": is_first,
+								"errorMessage": "Required",
+								"value": exp_date if is_first else "",
+							}
+						],
+					},
+					{
+						"type": "Column",
+						"width": 2,
+						"verticalContentAlignment": "Center",
+						"items": [
+							{
+								"type": "Input.ChoiceSet",
+								"id": f"expense_type_{idx}",
+								"style": "compact",
+								"isRequired": is_first,
+								"errorMessage": "Required",
+								"value": choices[0]["value"] if is_first else "",
+								"choices": choices,
+							}
+						],
+					},
+					{
+						"type": "Column",
+						"width": 2,
+						"verticalContentAlignment": "Center",
+						"items": [
+							{
+								"type": "ActionSet",
+								"actions": [
+									{
+										"type": "Action.Submit",
+										"title": "📎 Attach",
+										"associatedInputs": "none",
+										"data": {
+											"msteams": {"type": "task/fetch"},
+											"action": "open_expense_upload",
+											"upload_url": upload_url,
+										},
+									}
+								],
+							}
+						],
+					},
+					{
+						"type": "Column",
+						"width": 3,
+						"verticalContentAlignment": "Center",
+						"items": [
+							{
+								"type": "Input.Text",
+								"id": f"description_{idx}",
+								"isRequired": is_first,
+								"errorMessage": "Required",
+								"placeholder": "Description",
+							}
+						],
+					},
+					{
+						"type": "Column",
+						"width": 2,
+						"verticalContentAlignment": "Center",
+						"items": [
+							{
+								"type": "Input.Number",
+								"id": f"amount_{idx}",
+								"isRequired": is_first,
+								"errorMessage": "Required",
+								"min": 1,
+								"placeholder": "0.00",
+							}
+						],
+					},
+				],
+			},
+		],
+	}
+
+
+def _send_apply_expense_card(
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	default_date: str | None = None,
+) -> None:
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee record linked to your email.",
+			settings,
+		)
+		return
+
+	expense_types = frappe.get_all("Expense Claim Type", pluck="name", order_by="name asc", limit=30)
+	if not expense_types:
+		send_bot_text_reply(service_url, conversation_id, "No Expense Claim Types are configured in ERPNext.", settings)
+		return
+
+	choices = [{"title": et, "value": et} for et in expense_types]
+	exp_date = default_date or nowdate()
+	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
+	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
+
+	upload_token = secrets.token_urlsafe(24)
+	frappe.cache().set_value(
+		f"teams_expense_upload:{upload_token}",
+		{
+			"email": resolved_email,
+			"service_url": service_url,
+			"conversation_id": conversation_id,
+			"files": [],
+		},
+		expires_in_sec=3600,
+	)
+	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
+	upload_url = f"{base_url}/teams-expense-upload?token={upload_token}"
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.5",
+		"msteams": {"width": "Full"},
+		"body": [
+			{
+				"type": "Container",
+				"style": "accent",
+				"bleed": True,
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": "Apply Expense Claim",
+						"weight": "Bolder",
+						"size": "Large",
+						"color": "Accent",
+					},
+					{
+						"type": "TextBlock",
+						"text": subtitle_text,
+						"isSubtle": True,
+						"spacing": "None",
+						"size": "Small",
+						"wrap": True,
+					},
+				],
+			},
+			{
+				"type": "Container",
+				"style": "emphasis",
+				"spacing": "Medium",
+				"items": [
+					{
+						"type": "ColumnSet",
+						"columns": [
+							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Expense Date *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Expense Claim Type *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Attach", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+							{"type": "Column", "width": 3, "items": [{"type": "TextBlock", "text": "Description *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Amount (INR) *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+						],
+					}
+				],
+			},
+			_build_expense_row_container(1, exp_date, choices, upload_url=upload_url, visible=True),
+			{
+				"type": "ActionSet",
+				"id": "add_row_btn_1",
+				"spacing": "Small",
+				"actions": [
+					{
+						"type": "Action.ToggleVisibility",
+						"title": "+ Add Row",
+						"targetElements": [
+							{"elementId": "expense_row_2", "isVisible": True},
+							{"elementId": "add_row_btn_2", "isVisible": True},
+							{"elementId": "add_row_btn_1", "isVisible": False},
+						],
+					}
+				],
+			},
+			_build_expense_row_container(2, exp_date, choices, upload_url=upload_url, visible=False),
+			{
+				"type": "ActionSet",
+				"id": "add_row_btn_2",
+				"isVisible": False,
+				"spacing": "Small",
+				"actions": [
+					{
+						"type": "Action.ToggleVisibility",
+						"title": "+ Add Row",
+						"targetElements": [
+							{"elementId": "expense_row_3", "isVisible": True},
+							{"elementId": "add_row_btn_2", "isVisible": False},
+						],
+					}
+				],
+			},
+			_build_expense_row_container(3, exp_date, choices, upload_url=upload_url, visible=False),
+		],
+		"actions": [
+			{
+				"type": "Action.Submit",
+				"title": "Submit Expense Claim",
+				"style": "positive",
+				"data": {"action": "submit_expense_claim", "upload_token": upload_token},
+			},
+		],
+	}
+	_send_card(service_url, conversation_id, card, "Apply Expense Claim", settings)
+
+
+def handle_submit_expense_claim(
+	value: dict[str, Any],
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+	reply_to_id: str | None = None,
+) -> None:
+	"""Create an Expense Claim (with 1–3 expense rows) from the Teams Adaptive Card."""
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee record linked to your email.",
+			settings,
+		)
+		return
+
+	expense_rows: list[dict[str, Any]] = []
+	for idx in (1, 2, 3):
+		exp_date = (value.get(f"expense_date_{idx}") or "").strip()
+		exp_type = (value.get(f"expense_type_{idx}") or "").strip()
+		amount = flt(value.get(f"amount_{idx}"))
+		desc = (value.get(f"description_{idx}") or "").strip()
+		attach = (value.get(f"attach_{idx}") or "").strip()
+
+		if idx == 1 or any([exp_date, exp_type, amount > 0, desc, attach]):
+			if not (exp_date and exp_type and amount > 0 and desc):
+				send_bot_text_reply(
+					service_url,
+					conversation_id,
+					f"Please fill in all mandatory fields for Expense Row {idx}: Expense Date, Expense Claim Type, Amount (> 0), and Description.",
+					settings,
+				)
+				return
+			row_data: dict[str, Any] = {
+				"expense_date": exp_date,
+				"expense_type": exp_type,
+				"amount": amount,
+				"sanctioned_amount": amount,
+				"description": f"{desc} ({attach})" if attach else desc,
+			}
+			expense_rows.append(row_data)
+
+	expense_approver = (
+		(frappe.db.get_value("Employee", employee["name"], "expense_approver") or "").strip()
+		or _resolve_employee_leave_approver(employee["name"])
+	)
+	if not expense_approver:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"No Expense Approver is configured on your Employee record. Please contact HR.",
+			settings,
+		)
+		return
+
+	original_user = frappe.session.user
+	created_name = None
+	workflow_state = None
+	try:
+		if resolved_email and frappe.db.exists("User", resolved_email):
+			frappe.set_user(resolved_email)
+		upload_token = (value.get("upload_token") or "").strip()
+		cached_files: list[dict[str, Any]] = []
+		cache_key = ""
+		if upload_token:
+			cache_key = f"teams_expense_upload:{upload_token}"
+			cached = frappe.cache().get_value(cache_key) or {}
+			cached_files = list(cached.get("files") or [])
+
+		detail_meta = frappe.get_meta("Expense Claim Detail")
+		attach_field = (
+			"custom_attach"
+			if detail_meta.has_field("custom_attach")
+			else ("attach" if detail_meta.has_field("attach") else None)
+		)
+		if attach_field and cached_files:
+			for idx, row_data in enumerate(expense_rows):
+				file_info = cached_files[idx] if idx < len(cached_files) else cached_files[0]
+				if file_info.get("file_url"):
+					row_data[attach_field] = file_info["file_url"]
+
+		doc = frappe.get_doc(
+			{
+				"doctype": "Expense Claim",
+				"employee": employee["name"],
+				"expense_approver": expense_approver,
+				"posting_date": nowdate(),
+				"expenses": expense_rows,
+				"remark": expense_rows[0]["description"],
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		created_name = doc.name
+
+		if cache_key and cached_files:
+			for file_info in cached_files:
+				file_name_id = file_info.get("name")
+				if file_name_id and frappe.db.exists("File", file_name_id):
+					frappe.db.set_value(
+						"File",
+						file_name_id,
+						{"attached_to_doctype": "Expense Claim", "attached_to_name": created_name},
+					)
+			frappe.cache().delete_value(cache_key)
+
+		workflow_state = _auto_submit_leave_workflow(doc)
+		frappe.db.commit()
+	except Exception as exc:
+		frappe.log_error(title="Teams Apply Expense Claim Error", message=frappe.get_traceback())
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Could not create expense claim: {exc}",
+			settings,
+		)
+		return
+	finally:
+		frappe.set_user(original_user)
+
+	total_amount = sum(flt(r["amount"]) for r in expense_rows)
+	state_suffix = f" (Status: **{workflow_state or 'Draft'}**)"
+	if reply_to_id:
+		_lock_submitted_expense_card(
+			employee=employee,
+			claim_name=created_name,
+			expense_rows=expense_rows,
+			total_amount=total_amount,
+			status_label=workflow_state or "Draft",
+			service_url=service_url,
+			conversation_id=conversation_id,
+			reply_to_id=reply_to_id,
+			settings=settings,
+		)
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		f"Expense Claim **{created_name}** ({len(expense_rows)} item(s), Total: INR {total_amount:,.2f}) has been submitted{state_suffix}.",
+		settings,
+	)
+
+
+def _lock_submitted_expense_card(
+	*,
+	employee: dict[str, Any],
+	claim_name: str,
+	expense_rows: list[dict[str, Any]],
+	total_amount: float,
+	status_label: str,
+	service_url: str,
+	conversation_id: str,
+	reply_to_id: str,
+	settings,
+) -> None:
+	"""Replace the Apply Expense Claim card with a read-only table summary."""
+	dept_line = f"{employee.get('designation') or ''} | {employee.get('department') or ''}".strip(" |")
+	subtitle_text = f"{employee['employee_name']} ({dept_line})" if dept_line else employee["employee_name"]
+
+	table_rows: list[dict[str, Any]] = [
+		{
+			"type": "TableRow",
+			"style": "accent",
+			"cells": [
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Date", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Type", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Description", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+				{"type": "TableCell", "items": [{"type": "TextBlock", "text": "Amount", "weight": "Bolder", "size": "Small", "color": "Accent", "horizontalAlignment": "Right"}]},
+			],
+		}
+	]
+	for idx, row in enumerate(expense_rows):
+		table_rows.append(
+			{
+				"type": "TableRow",
+				"style": "emphasis" if idx % 2 == 1 else "default",
+				"cells": [
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": format_date(row["expense_date"]), "size": "Small"}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": row["expense_type"], "size": "Small", "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": row["description"], "size": "Small", "wrap": True}]},
+					{"type": "TableCell", "items": [{"type": "TextBlock", "text": f"{flt(row['amount']):,.2f}", "size": "Small", "weight": "Bolder", "horizontalAlignment": "Right"}]},
+				],
+			}
+		)
+
+	card = {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.5",
+		"body": [
+			{
+				"type": "Container",
+				"style": "good",
+				"bleed": True,
+				"items": [
+					{
+						"type": "TextBlock",
+						"text": "Expense Claim Submitted",
+						"weight": "Bolder",
+						"size": "Large",
+						"color": "Good",
+					},
+					{
+						"type": "TextBlock",
+						"text": subtitle_text,
+						"isSubtle": True,
+						"spacing": "None",
+						"size": "Small",
+						"wrap": True,
+					},
+				],
+			},
+			{
+				"type": "FactSet",
+				"spacing": "Medium",
+				"separator": True,
+				"facts": [
+					{"title": "Claim ID:", "value": claim_name},
+					{"title": "Status:", "value": status_label},
+					{"title": "Total (INR):", "value": f"{total_amount:,.2f}"},
+				],
+			},
+			{
+				"type": "Table",
+				"spacing": "Medium",
+				"firstRowAsHeader": True,
+				"showGridLines": True,
+				"gridStyle": "accent",
+				"columns": [{"width": 2}, {"width": 2}, {"width": 3}, {"width": 2}],
+				"rows": table_rows,
+			},
+		],
+	}
+	try:
+		update_bot_adaptive_card(service_url, conversation_id, reply_to_id, card, settings)
+	except Exception:
+		frappe.log_error(title="Teams Lock Expense Card Warning", message=frappe.get_traceback())
+
+
+def handle_chat_attachments(
+	attachments: list[dict[str, Any]],
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	"""Download file/image attachments sent in Teams chat and attach them to the user's latest Expense Claim."""
+	import requests
+
+	employee = _get_employee_for_user(resolved_email)
+	if not employee:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not find an active Employee record linked to your email.",
+			settings,
+		)
+		return
+
+	latest_claim = frappe.db.get_value(
+		"Expense Claim",
+		{"employee": employee["name"], "docstatus": ["<", 2]},
+		"name",
+		order_by="creation desc",
+	)
+	if not latest_claim:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Please submit an Expense Claim first, then upload your receipt file/image here to attach it.",
+			settings,
+		)
+		return
+
+	from teams_integration.integrations.teams_bot import get_bot_access_token
+
+	token = get_bot_access_token(settings)
+	timeout = cint(settings.request_timeout_seconds) or 15
+	attached_names: list[str] = []
+
+	for att in attachments:
+		download_url = (att.get("content") or {}).get("downloadUrl") or att.get("contentUrl")
+		if not download_url:
+			continue
+		filename = (att.get("name") or "").strip() or "teams_receipt"
+		try:
+			headers = {"Authorization": f"Bearer {token}"} if "smba.trafficmanager.net" in download_url or "botframework.com" in download_url else {}
+			resp = requests.get(download_url, headers=headers, timeout=timeout)
+			if not resp.ok:
+				continue
+			file_doc = frappe.get_doc(
+				{
+					"doctype": "File",
+					"file_name": filename,
+					"attached_to_doctype": "Expense Claim",
+					"attached_to_name": latest_claim,
+					"content": resp.content,
+					"is_private": 1,
+				}
+			)
+			file_doc.insert(ignore_permissions=True)
+			attached_names.append(filename)
+		except Exception:
+			frappe.log_error(title="Teams Chat File Attach Error", message=frappe.get_traceback())
+
+	if attached_names:
+		frappe.db.commit()
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Attached **{', '.join(attached_names)}** to Expense Claim **{latest_claim}**.",
+			settings,
+		)
+	else:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			"Could not download the attached file from Teams. Please try uploading it again.",
+			settings,
+		)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def upload_expense_receipt():
+	"""Upload a receipt file from /teams-expense-upload using a valid upload token."""
+	token = (frappe.form_dict.get("token") or "").strip()
+	if not token:
+		frappe.throw(_("Missing upload token."), frappe.PermissionError)
+
+	cache_key = f"teams_expense_upload:{token}"
+	cached = frappe.cache().get_value(cache_key)
+	if not isinstance(cached, dict):
+		frappe.throw(_("This upload link has expired. Please request a new Expense Claim card in Teams."), frappe.PermissionError)
+
+	uploaded = frappe.request.files.get("file") if getattr(frappe.local, "request", None) else None
+	if not uploaded:
+		frappe.throw(_("Please select a file to upload."))
+
+	file_doc = frappe.get_doc(
+		{
+			"doctype": "File",
+			"file_name": uploaded.filename or "receipt",
+			"content": uploaded.read(),
+			"is_private": 0,
+		}
+	)
+	file_doc.insert(ignore_permissions=True)
+
+	files = list(cached.get("files") or [])
+	files.append({"name": file_doc.name, "file_name": file_doc.file_name, "file_url": file_doc.file_url})
+	cached["files"] = files
+	frappe.cache().set_value(cache_key, cached, expires_in_sec=3600)
+	frappe.db.commit()
+
+	return {"ok": True, "file_name": file_doc.file_name, "files": files}
 
 
 def _auto_submit_leave_workflow(doc) -> str | None:
@@ -1745,13 +2404,15 @@ def _handle_attendance_query(
 	date_label = format_date(target_date)
 
 	target_emp = None
-	if not _mentions_self(cleaned) and not any(w in cleaned for w in ("who", "team", "all", "summary", "everyone")):
-		target_emp, err = _find_target_employee(raw_text, resolved_email)
-		if err:
-			send_bot_text_reply(service_url, conversation_id, err, settings)
-			return
-	elif _mentions_self(cleaned):
-		target_emp = _get_employee_for_user(resolved_email)
+	is_team_query = any(w in cleaned for w in ("who", "team", "all", "summary", "everyone"))
+	if not is_team_query:
+		if _mentions_self(cleaned):
+			target_emp = _get_employee_for_user(resolved_email)
+		else:
+			target_emp, err = _find_target_employee(raw_text, resolved_email)
+			if err:
+				send_bot_text_reply(service_url, conversation_id, err, settings)
+				return
 
 	if target_emp:
 		att = frappe.db.get_value(
