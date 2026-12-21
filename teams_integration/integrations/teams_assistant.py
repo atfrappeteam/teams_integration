@@ -1433,6 +1433,21 @@ def handle_submit_expense_claim(
 	try:
 		if resolved_email and frappe.db.exists("User", resolved_email):
 			frappe.set_user(resolved_email)
+		upload_token = (value.get("upload_token") or "").strip()
+		cached_files: list[dict[str, Any]] = []
+		cache_key = ""
+		if upload_token:
+			cache_key = f"teams_expense_upload:{upload_token}"
+			cached = frappe.cache().get_value(cache_key) or {}
+			cached_files = list(cached.get("files") or [])
+
+		has_attach_field = frappe.get_meta("Expense Claim Detail").has_field("attach")
+		if has_attach_field and cached_files:
+			for idx, row_data in enumerate(expense_rows):
+				file_info = cached_files[idx] if idx < len(cached_files) else cached_files[0]
+				if file_info.get("file_url"):
+					row_data["attach"] = file_info["file_url"]
+
 		doc = frappe.get_doc(
 			{
 				"doctype": "Expense Claim",
@@ -1446,11 +1461,8 @@ def handle_submit_expense_claim(
 		doc.insert(ignore_permissions=True)
 		created_name = doc.name
 
-		upload_token = (value.get("upload_token") or "").strip()
-		if upload_token:
-			cache_key = f"teams_expense_upload:{upload_token}"
-			cached = frappe.cache().get_value(cache_key) or {}
-			for file_info in cached.get("files") or []:
+		if cache_key and cached_files:
+			for file_info in cached_files:
 				file_name_id = file_info.get("name")
 				if file_name_id and frappe.db.exists("File", file_name_id):
 					frappe.db.set_value(
@@ -1702,7 +1714,7 @@ def upload_expense_receipt():
 	file_doc.insert(ignore_permissions=True)
 
 	files = list(cached.get("files") or [])
-	files.append({"name": file_doc.name, "file_name": file_doc.file_name})
+	files.append({"name": file_doc.name, "file_name": file_doc.file_name, "file_url": file_doc.file_url})
 	cached["files"] = files
 	frappe.cache().set_value(cache_key, cached, expires_in_sec=3600)
 	frappe.db.commit()
