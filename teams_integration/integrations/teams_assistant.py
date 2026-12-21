@@ -1446,12 +1446,17 @@ def handle_submit_expense_claim(
 			cached = frappe.cache().get_value(cache_key) or {}
 			cached_files = list(cached.get("files") or [])
 
-		has_attach_field = frappe.get_meta("Expense Claim Detail").has_field("attach")
-		if has_attach_field and cached_files:
+		detail_meta = frappe.get_meta("Expense Claim Detail")
+		attach_field = (
+			"custom_attach"
+			if detail_meta.has_field("custom_attach")
+			else ("attach" if detail_meta.has_field("attach") else None)
+		)
+		if attach_field and cached_files:
 			for idx, row_data in enumerate(expense_rows):
 				file_info = cached_files[idx] if idx < len(cached_files) else cached_files[0]
 				if file_info.get("file_url"):
-					row_data["attach"] = file_info["file_url"]
+					row_data[attach_field] = file_info["file_url"]
 
 		doc = frappe.get_doc(
 			{
