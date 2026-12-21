@@ -805,7 +805,7 @@ def _build_expense_items_table(
 	if not items:
 		return []
 
-	headers = ["Date", "Type", "File", "Description", "Amount", "Sanct."]
+	headers = ["Date", "Type", "Attach", "Description", "Amount", "Sanct."]
 	rows: list[dict[str, Any]] = [
 		{
 			"type": "TableRow",
@@ -1377,6 +1377,24 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 		return {"ok": True}
 
 	activity_type = (activity.get("type") or "").lower()
+	if activity_type == "invoke" and (activity.get("name") or "").lower() == "task/fetch":
+		invoke_val = activity.get("value") or {}
+		data = invoke_val.get("data") if isinstance(invoke_val.get("data"), dict) else invoke_val
+		upload_url = (data.get("upload_url") or "").strip() if isinstance(data, dict) else ""
+		if upload_url:
+			return {
+				"task": {
+					"type": "continue",
+					"value": {
+						"title": "Attach Expense Receipt",
+						"height": 420,
+						"width": 520,
+						"url": upload_url,
+						"fallbackUrl": upload_url,
+					},
+				}
+			}
+
 	file_attachments = [
 		att for att in (activity.get("attachments") or [])
 		if isinstance(att, dict)

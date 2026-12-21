@@ -1197,9 +1197,13 @@ def _build_expense_row_container(
 								"type": "ActionSet",
 								"actions": [
 									{
-										"type": "Action.OpenUrl",
+										"type": "Action.Submit",
 										"title": "📎 Attach",
-										"url": upload_url,
+										"data": {
+											"msteams": {"type": "task/fetch"},
+											"action": "open_expense_upload",
+											"upload_url": upload_url,
+										},
 									}
 								],
 							}
