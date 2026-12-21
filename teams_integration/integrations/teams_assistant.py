@@ -1722,7 +1722,7 @@ def upload_expense_receipt():
 			"doctype": "File",
 			"file_name": uploaded.filename or "receipt",
 			"content": uploaded.read(),
-			"is_private": 1,
+			"is_private": 0,
 		}
 	)
 	file_doc.insert(ignore_permissions=True)
