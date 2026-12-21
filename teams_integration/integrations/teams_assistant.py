@@ -1129,11 +1129,11 @@ def _build_expense_row_container(
 					{
 						"type": "Column",
 						"width": 2,
+						"verticalContentAlignment": "Center",
 						"items": [
 							{
 								"type": "Input.Date",
 								"id": f"expense_date_{idx}",
-								"label": "Expense Date" if is_first else "",
 								"isRequired": is_first,
 								"errorMessage": "Required",
 								"value": exp_date if is_first else "",
@@ -1143,11 +1143,11 @@ def _build_expense_row_container(
 					{
 						"type": "Column",
 						"width": 2,
+						"verticalContentAlignment": "Center",
 						"items": [
 							{
 								"type": "Input.ChoiceSet",
 								"id": f"expense_type_{idx}",
-								"label": "Expense Claim Type" if is_first else "",
 								"style": "compact",
 								"isRequired": is_first,
 								"errorMessage": "Required",
@@ -1159,11 +1159,11 @@ def _build_expense_row_container(
 					{
 						"type": "Column",
 						"width": 2,
+						"verticalContentAlignment": "Center",
 						"items": [
 							{
 								"type": "Input.Text",
 								"id": f"attach_{idx}",
-								"label": "Attach" if is_first else "",
 								"placeholder": "File URL",
 							}
 						],
@@ -1171,11 +1171,11 @@ def _build_expense_row_container(
 					{
 						"type": "Column",
 						"width": 3,
+						"verticalContentAlignment": "Center",
 						"items": [
 							{
 								"type": "Input.Text",
 								"id": f"description_{idx}",
-								"label": "Description" if is_first else "",
 								"isRequired": is_first,
 								"errorMessage": "Required",
 								"placeholder": "Description",
@@ -1185,11 +1185,11 @@ def _build_expense_row_container(
 					{
 						"type": "Column",
 						"width": 2,
+						"verticalContentAlignment": "Center",
 						"items": [
 							{
 								"type": "Input.Number",
 								"id": f"amount_{idx}",
-								"label": "Amount (INR)" if is_first else "",
 								"isRequired": is_first,
 								"errorMessage": "Required",
 								"min": 1,
@@ -1234,6 +1234,7 @@ def _send_apply_expense_card(
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",
 		"version": "1.5",
+		"msteams": {"width": "Full"},
 		"body": [
 			{
 				"type": "Container",
@@ -1255,6 +1256,23 @@ def _send_apply_expense_card(
 						"size": "Small",
 						"wrap": True,
 					},
+				],
+			},
+			{
+				"type": "Container",
+				"style": "emphasis",
+				"spacing": "Medium",
+				"items": [
+					{
+						"type": "ColumnSet",
+						"columns": [
+							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Expense Date *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Expense Claim Type *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Attach", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+							{"type": "Column", "width": 3, "items": [{"type": "TextBlock", "text": "Description *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+							{"type": "Column", "width": 2, "items": [{"type": "TextBlock", "text": "Amount (INR) *", "weight": "Bolder", "size": "Small", "color": "Accent"}]},
+						],
+					}
 				],
 			},
 			_build_expense_row_container(1, exp_date, choices, visible=True),
