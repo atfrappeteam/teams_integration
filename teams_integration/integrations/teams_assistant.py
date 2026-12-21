@@ -1276,18 +1276,42 @@ def _send_apply_expense_card(
 				],
 			},
 			_build_expense_row_container(1, exp_date, choices, visible=True),
+			{
+				"type": "ActionSet",
+				"id": "add_row_btn_1",
+				"spacing": "Small",
+				"actions": [
+					{
+						"type": "Action.ToggleVisibility",
+						"title": "+ Add Row",
+						"targetElements": [
+							{"elementId": "expense_row_2", "isVisible": True},
+							{"elementId": "add_row_btn_2", "isVisible": True},
+							{"elementId": "add_row_btn_1", "isVisible": False},
+						],
+					}
+				],
+			},
 			_build_expense_row_container(2, exp_date, choices, visible=False),
+			{
+				"type": "ActionSet",
+				"id": "add_row_btn_2",
+				"isVisible": False,
+				"spacing": "Small",
+				"actions": [
+					{
+						"type": "Action.ToggleVisibility",
+						"title": "+ Add Row",
+						"targetElements": [
+							{"elementId": "expense_row_3", "isVisible": True},
+							{"elementId": "add_row_btn_2", "isVisible": False},
+						],
+					}
+				],
+			},
 			_build_expense_row_container(3, exp_date, choices, visible=False),
 		],
 		"actions": [
-			{
-				"type": "Action.ToggleVisibility",
-				"title": "+ Add Row",
-				"targetElements": [
-					{"elementId": "expense_row_2", "isVisible": True},
-					{"elementId": "expense_row_3", "isVisible": True},
-				],
-			},
 			{
 				"type": "Action.Submit",
 				"title": "Submit Expense Claim",
