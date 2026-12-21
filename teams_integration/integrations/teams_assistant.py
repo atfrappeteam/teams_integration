@@ -12,6 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, flt, format_date, getdate, get_url, nowdate, strip_html_tags
 
+from teams_integration.integrations.power_automate import get_erpnext_base_url
 from teams_integration.integrations.teams_bot import (
 	_get_user_first_name,
 	send_bot_card_to_conversation,
@@ -1152,6 +1153,7 @@ def _build_expense_row_container(
 	exp_date: str,
 	choices: list[dict[str, str]],
 	upload_url: str = "",
+	upload_token: str = "",
 	visible: bool = True,
 ) -> dict[str, Any]:
 	"""Build one horizontal expense row (table-style) for the Apply Expense Claim Adaptive Card."""
@@ -1212,6 +1214,7 @@ def _build_expense_row_container(
 											"msteams": {"type": "task/fetch"},
 											"action": "open_expense_upload",
 											"upload_url": upload_url,
+											"upload_token": upload_token,
 										},
 									}
 								],
@@ -1291,7 +1294,7 @@ def _send_apply_expense_card(
 		},
 		expires_in_sec=3600,
 	)
-	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
+	base_url = get_erpnext_base_url(settings).rstrip("/")
 	upload_url = f"{base_url}/teams-expense-upload?token={upload_token}"
 
 	card = {
@@ -1339,7 +1342,9 @@ def _send_apply_expense_card(
 					}
 				],
 			},
-			_build_expense_row_container(1, exp_date, choices, upload_url=upload_url, visible=True),
+			_build_expense_row_container(
+				1, exp_date, choices, upload_url=upload_url, upload_token=upload_token, visible=True
+			),
 			{
 				"type": "ActionSet",
 				"id": "add_row_btn_1",
@@ -1356,7 +1361,9 @@ def _send_apply_expense_card(
 					}
 				],
 			},
-			_build_expense_row_container(2, exp_date, choices, upload_url=upload_url, visible=False),
+			_build_expense_row_container(
+				2, exp_date, choices, upload_url=upload_url, upload_token=upload_token, visible=False
+			),
 			{
 				"type": "ActionSet",
 				"id": "add_row_btn_2",
@@ -1373,7 +1380,9 @@ def _send_apply_expense_card(
 					}
 				],
 			},
-			_build_expense_row_container(3, exp_date, choices, upload_url=upload_url, visible=False),
+			_build_expense_row_container(
+				3, exp_date, choices, upload_url=upload_url, upload_token=upload_token, visible=False
+			),
 		],
 		"actions": [
 			{

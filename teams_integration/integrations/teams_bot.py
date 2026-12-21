@@ -8,7 +8,7 @@ import struct
 import zipfile
 import zlib
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import jwt
 import requests
@@ -1446,22 +1446,73 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 	if activity_type == "invoke" and (activity.get("name") or "").lower() == "task/fetch":
 		invoke_val = activity.get("value") or {}
 		data = invoke_val.get("data") if isinstance(invoke_val.get("data"), dict) else invoke_val
-		upload_url = (data.get("upload_url") or "").strip() if isinstance(data, dict) else ""
+		raw_upload_url = (data.get("upload_url") or "").strip() if isinstance(data, dict) else ""
+
+		# Always rebuild the upload URL from the Teams Integration Settings of the
+		# bot that received this request, so old cards / old domains do not stay pinned.
+		upload_token = (
+			(data.get("upload_token") or "").strip() if isinstance(data, dict) else ""
+		)
+		if not upload_token and raw_upload_url:
+			upload_token = (parse_qs(urlparse(raw_upload_url).query).get("token") or [""])[0].strip()
+
+		if upload_token:
+			base_url = get_erpnext_base_url(settings).rstrip("/")
+			upload_url = f"{base_url}/teams-expense-upload?token={quote(upload_token, safe='')}"
+		else:
+			upload_url = raw_upload_url
+
 		if upload_url:
 			from werkzeug.wrappers import Response
 
+			parsed_url = urlparse(upload_url)
+			is_blocked_url = (
+				parsed_url.scheme != "https"
+				or (parsed_url.hostname or "").lower() in ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+			)
+			if is_blocked_url:
+				task_value = {
+					"title": "Attach Expense Receipt",
+					"height": 320,
+					"width": 520,
+					"card": {
+						"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+						"type": "AdaptiveCard",
+						"version": "1.4",
+						"body": [
+							{
+								"type": "TextBlock",
+								"text": "Receipt upload link is not publicly reachable",
+								"weight": "Bolder",
+								"size": "Medium",
+								"wrap": True,
+							},
+							{
+								"type": "TextBlock",
+								"text": (
+									"Set a public HTTPS URL in Teams Integration Settings > "
+									"ERPNext Base URL (no port/localhost), then re-download and "
+									"re-upload the Teams app manifest."
+								),
+								"wrap": True,
+							},
+						],
+					},
+				}
+			else:
+				task_value = {
+					"title": "Attach Expense Receipt",
+					"height": 420,
+					"width": 520,
+					"url": upload_url,
+					"fallbackUrl": upload_url,
+				}
 			return Response(
 				json.dumps(
 					{
 						"task": {
 							"type": "continue",
-							"value": {
-								"title": "Attach Expense Receipt",
-								"height": 420,
-								"width": 520,
-								"url": upload_url,
-								"fallbackUrl": upload_url,
-							},
+							"value": task_value,
 						}
 					}
 				),
