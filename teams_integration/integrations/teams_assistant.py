@@ -601,6 +601,18 @@ def handle_submit_leave_request(
 		send_bot_text_reply(service_url, conversation_id, "To Date cannot be before From Date.", settings)
 		return
 
+	include_holiday = cint(frappe.db.get_value("Leave Type", leave_type, "include_holiday"))
+	if not include_holiday:
+		non_working, total_days = _get_non_working_dates_in_range(employee, from_date, to_date)
+		if len(non_working) >= total_days:
+			send_bot_text_reply(
+				service_url,
+				conversation_id,
+				f"Selected date(s) ({', '.join(non_working[:5])}) fall on a Saturday, Sunday, or Holiday. Leave cannot be applied.",
+				settings,
+			)
+			return
+
 	if half_day:
 		if getdate(from_date) == getdate(to_date):
 			half_day_date = from_date
@@ -1010,6 +1022,16 @@ def handle_submit_attendance_regularization(
 			service_url,
 			conversation_id,
 			"Invalid time format. Please enter In Time and Out Time like `09:34` or `9:34 AM`.",
+			settings,
+		)
+		return
+
+	non_working, _ = _get_non_working_dates_in_range(employee, from_date, to_date)
+	if non_working:
+		send_bot_text_reply(
+			service_url,
+			conversation_id,
+			f"Attendance Regularization cannot be applied for Saturday, Sunday, or Holiday ({', '.join(non_working[:5])}).",
 			settings,
 		)
 		return
@@ -1856,6 +1878,39 @@ def _auto_submit_leave_workflow(doc) -> str | None:
 
 	updated = apply_workflow(doc, preferred["action"])
 	return (updated.get("workflow_state") if updated else None) or doc.get("workflow_state")
+
+
+def _get_non_working_dates_in_range(employee: dict[str, Any], from_date: str, to_date: str) -> tuple[list[str], int]:
+	"""Return (formatted_non_working_dates, total_days) for Saturday, Sunday, or Holiday List dates."""
+	start_dt = getdate(from_date)
+	end_dt = getdate(to_date)
+	if end_dt < start_dt:
+		return [], 0
+
+	holiday_list = (employee or {}).get("holiday_list")
+	if not holiday_list:
+		company = (employee or {}).get("company") or frappe.defaults.get_global_default("company")
+		if company:
+			holiday_list = frappe.db.get_value("Company", company, "default_holiday_list")
+
+	holiday_dates: set[str] = set()
+	if holiday_list:
+		rows = frappe.get_all(
+			"Holiday",
+			filters={"parent": holiday_list, "holiday_date": ["between", [str(start_dt), str(end_dt)]]},
+			pluck="holiday_date",
+		)
+		holiday_dates = {str(d) for d in rows}
+
+	non_working: list[str] = []
+	total_days = (end_dt - start_dt).days + 1
+	for i in range(total_days):
+		cur = add_days(str(start_dt), i)
+		cur_dt = getdate(cur)
+		if cur_dt.weekday() in (5, 6) or str(cur_dt) in holiday_dates:
+			non_working.append(format_date(cur_dt))
+
+	return non_working, total_days
 
 
 def _get_employee_for_user(email: str) -> dict[str, Any] | None:
