@@ -25,6 +25,10 @@ auth_hooks = [
 	"teams_integration.integrations.teams_bot.validate_bot_auth_hook",
 ]
 
+after_request = [
+	"teams_integration.integrations.teams_assistant.allow_teams_task_module_embedding",
+]
+
 doc_events = {
 	# Dynamic, rule driven notifications: evaluated for every DocType that has
 	# at least one enabled Teams Notification Rule (see dynamic_notification.py).

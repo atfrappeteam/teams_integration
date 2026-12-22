@@ -1760,6 +1760,36 @@ def handle_chat_attachments(
 		)
 
 
+def allow_teams_task_module_embedding(response=None, request=None):
+	"""Allow Microsoft Teams to host the receipt uploader page in its task-module iframe.
+
+	Frappe/nginx send ``X-Frame-Options: SAMEORIGIN`` by default which makes the
+	Teams popup open blank because the iframe is from a different origin.
+	``Content-Security-Policy: frame-ancestors`` overrides X-Frame-Options in
+	modern Teams clients, so scope the relaxed policy to this one tokenised page.
+	"""
+	if response is None or request is None:
+		return
+	path = (getattr(request, "path", "") or "").rstrip("/")
+	if path != "/teams-expense-upload":
+		return
+	frame_ancestors = (
+		"'self' "
+		"https://teams.microsoft.com https://*.teams.microsoft.com "
+		"https://teams.cloud.microsoft https://*.teams.cloud.microsoft "
+		"https://*.cloud.microsoft "
+		"https://teams.live.com https://*.teams.live.com "
+		"https://local.teams.office.com https://*.office.com "
+		"https://*.skype.com https://*.microsoft.com https://*.microsoft.us"
+	)
+	response.headers.pop("X-Frame-Options", None)
+	existing = (response.headers.get("Content-Security-Policy") or "").strip()
+	if existing and "frame-ancestors" not in existing.lower():
+		response.headers["Content-Security-Policy"] = f"{existing}; frame-ancestors {frame_ancestors}"
+	else:
+		response.headers["Content-Security-Policy"] = f"frame-ancestors {frame_ancestors}"
+
+
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def upload_expense_receipt():
 	"""Upload a receipt file from /teams-expense-upload using a valid upload token."""
