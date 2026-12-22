@@ -18,9 +18,21 @@ def before_uninstall():
 	delete_custom_fields()
 
 
+REMOVED_COST_CENTER_DOCTYPES = ("Leave Application", "Attendance Regularization")
+
+
 def ensure_custom_fields():
 	"""Create idempotent Teams audit and tracking custom fields on supported DocTypes."""
 	create_custom_fields(get_custom_fields(), ignore_validate=True)
+	remove_legacy_cost_center_fields()
+
+
+def remove_legacy_cost_center_fields():
+	"""Remove the Custom Field previously added to Leave Application / Attendance Regularization."""
+	for doctype in REMOVED_COST_CENTER_DOCTYPES:
+		name = f"{doctype}-cost_center"
+		if frappe.db.exists("Custom Field", name):
+			frappe.delete_doc("Custom Field", name, ignore_permissions=True, force=True)
 
 
 def delete_custom_fields():
@@ -30,10 +42,10 @@ def delete_custom_fields():
 			name = f"{doctype}-{df['fieldname']}"
 			if frappe.db.exists("Custom Field", name):
 				frappe.delete_doc("Custom Field", name, ignore_permissions=True, force=True)
+	remove_legacy_cost_center_fields()
 
 
-def _build_teams_custom_fields(insert_after: str, *, include_cost_center: bool = False) -> list[dict]:
-	first_field = "cost_center" if include_cost_center else "custom_teams_integration_section"
+def _build_teams_custom_fields(insert_after: str) -> list[dict]:
 	return [
 		{
 			"fieldname": "custom_teams_integration_section",
@@ -42,24 +54,11 @@ def _build_teams_custom_fields(insert_after: str, *, include_cost_center: bool =
 			"insert_after": insert_after,
 			"collapsible": 1,
 		},
-		*(
-			[
-				{
-					"fieldname": "cost_center",
-					"fieldtype": "Link",
-					"label": _("Cost Center"),
-					"options": "Cost Center",
-					"insert_after": "custom_teams_integration_section",
-				}
-			]
-			if include_cost_center
-			else []
-		),
 		{
 			"fieldname": "custom_teams_notification_sent",
 			"fieldtype": "Check",
 			"label": _("Teams Notification Sent"),
-			"insert_after": first_field,
+			"insert_after": "custom_teams_integration_section",
 			"read_only": 1,
 			"no_copy": 1,
 			"default": "0",
@@ -174,9 +173,7 @@ def _build_teams_custom_fields(insert_after: str, *, include_cost_center: bool =
 	]
 
 
-def _build_attendance_regularization_fields(
-	insert_after: str, *, include_cost_center: bool = False
-) -> list[dict]:
+def _build_attendance_regularization_fields(insert_after: str) -> list[dict]:
 	"""Teams fields plus the approver field copied from the Employee's approver."""
 	return [
 		{
@@ -186,20 +183,16 @@ def _build_attendance_regularization_fields(
 			"label": _("Leave Approver"),
 			"insert_after": insert_after,
 		},
-		*_build_teams_custom_fields(
-			insert_after=insert_after, include_cost_center=include_cost_center
-		),
+		*_build_teams_custom_fields(insert_after=insert_after),
 	]
 
 
 def get_custom_fields() -> dict:
 	return {
-		"Leave Application": _build_teams_custom_fields(
-			insert_after="amended_from", include_cost_center=True
-		),
+		"Leave Application": _build_teams_custom_fields(insert_after="amended_from"),
 		"Expense Claim": _build_teams_custom_fields(insert_after="amended_from"),
 		"Attendance Regularization": _build_attendance_regularization_fields(
-			insert_after="amended_from", include_cost_center=True
+			insert_after="amended_from"
 		),
 		"Interview Type": [
 			{

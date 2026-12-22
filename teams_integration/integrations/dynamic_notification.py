@@ -756,11 +756,13 @@ def build_rule_payload(config, entry, doc, settings, recipients: list[dict]) -> 
 	}
 	if cint(config.get("show_approve_reject")):
 		payload["decision"] = _decision_payload(config, doc, settings)
-		payload["cost_center"] = get_cost_center_context(
+		cost_center_context = get_cost_center_context(
 			doc,
 			target_status="Approved",
 			submits_without_workflow=bool(cint(config.get("submit_on_approve"))),
 		)
+		if cost_center_context:
+			payload["cost_center"] = cost_center_context
 	return payload
 
 
