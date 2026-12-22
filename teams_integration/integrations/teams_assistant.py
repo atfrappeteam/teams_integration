@@ -2274,6 +2274,33 @@ def _send_apply_leave_card(
 
 	from_dt = default_from_date or nowdate()
 	to_dt = default_to_date or from_dt
+
+	policy_assignments = frappe.get_all(
+		"Leave Policy Assignment",
+		filters={"employee": employee["name"], "docstatus": 1},
+		fields=["effective_from", "effective_to"],
+		order_by="effective_from desc",
+	)
+	if policy_assignments:
+		req_start = getdate(from_dt)
+		req_end = getdate(to_dt)
+		within_policy = any(
+			p.effective_from
+			and p.effective_to
+			and getdate(p.effective_from) <= req_start
+			and req_end <= getdate(p.effective_to)
+			for p in policy_assignments
+		)
+		if not within_policy:
+			latest = policy_assignments[0]
+			send_bot_text_reply(
+				service_url,
+				conversation_id,
+				f"No Leave Policy Assignment is active for {format_date(from_dt)}. Your current policy period is {format_date(latest.effective_from)} to {format_date(latest.effective_to)}.",
+				settings,
+			)
+			return
+
 	balances = _get_employee_leave_balances(employee["name"], from_dt)
 	if not balances:
 		send_bot_text_reply(
