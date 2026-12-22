@@ -134,7 +134,6 @@ def execute_leave_decision(
 			action_time=action_time,
 			reason=reason,
 			comments=extra_comments,
-			cost_center=cost_center,
 		)
 	finally:
 		frappe.set_user(original_user)
@@ -401,18 +400,7 @@ def _apply_decision_to_doc(
 	action_time,
 	reason: str,
 	comments: str,
-	cost_center: str | dict[str, str] | None = None,
 ):
-	from teams_integration.integrations.approval_cost_center import (
-		validate_and_apply_cost_center,
-	)
-
-	validate_and_apply_cost_center(
-		doc,
-		cost_center,
-		target_status=target_status,
-		submits_without_workflow=True,
-	)
 	apply_teams_audit_fields(doc, target_status, approver_user, action_time, reason)
 	doc.flags.ignore_permissions = True
 

@@ -693,9 +693,6 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		except Exception:
 			pass
 
-	cost_center_elements = (
-		_cost_center_input_elements(payload.get("cost_center")) if decision else []
-	)
 	return _build_adaptive_card(
 		title="Leave Approval Request",
 		subtitle=f"{payload['employee_name']} • {role_line}",
@@ -709,7 +706,6 @@ def build_leave_approval_card(payload: dict[str, Any], *, decision: dict[str, An
 		],
 		facts=facts,
 		actions=actions,
-		extra_body=cost_center_elements or None,
 		print_document=("Leave Application", leave_name),
 	)
 
@@ -731,8 +727,6 @@ def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
 	]
 	if reason:
 		facts.append({"title": "Rejection Reason:", "value": reason})
-	if (doc.get("cost_center") or "").strip():
-		facts.append({"title": "Cost Center:", "value": doc.cost_center})
 
 	return _build_adaptive_card(
 		title=f"Leave Application {status}",
@@ -1123,9 +1117,6 @@ def build_attendance_regularization_approval_card(payload: dict[str, Any], *, de
 		reject_placeholder="Enter reason for rejecting this regularization...",
 		open_url=payload["attendance_regularization_url"],
 	)
-	cost_center_elements = (
-		_cost_center_input_elements(payload.get("cost_center")) if decision else []
-	)
 	return _build_adaptive_card(
 		title="New Attendance Regularization Request",
 		subtitle=f"{reg_name} • {payload.get('department') or payload.get('attendance_type') or 'Attendance'}",
@@ -1138,7 +1129,6 @@ def build_attendance_regularization_approval_card(payload: dict[str, Any], *, de
 			("Attendance Status", attendance_status),
 		],
 		facts=facts,
-		extra_body=cost_center_elements or None,
 		actions=actions,
 		print_document=("Attendance Regularization", reg_name),
 	)
@@ -1164,8 +1154,6 @@ def build_attendance_regularization_resolved_card(doc, settings) -> dict[str, An
 	]
 	if reason:
 		facts.append({"title": "Rejection Reason:", "value": reason})
-	if (doc.get("cost_center") or "").strip():
-		facts.append({"title": "Cost Center:", "value": doc.cost_center})
 
 	return _build_adaptive_card(
 		title=f"Attendance Regularization {state}",
@@ -1743,15 +1731,18 @@ def _handle_card_action(
 		send_bot_text_reply(service_url, conversation_id, f"Unsupported action: {action}", settings)
 		return {"ok": False}
 
+	executor_kwargs = {
+		executor_kwarg: docname,
+		"target_status": target_status,
+		"approver_email": responder_email,
+		"rejection_reason": value.get("rejection_reason"),
+		"verify_secret": False,
+	}
+	if doctype == "Expense Claim":
+		executor_kwargs["cost_center"] = get_cost_center_selection(value)
+
 	try:
-		result = executor(
-			**{executor_kwarg: docname},
-			target_status=target_status,
-			approver_email=responder_email,
-			rejection_reason=value.get("rejection_reason"),
-			cost_center=get_cost_center_selection(value),
-			verify_secret=False,
-		)
+		result = executor(**executor_kwargs)
 	except Exception as exc:
 		reason = str(exc).strip() or _("Unexpected {0}").format(exc.__class__.__name__)
 		frappe.log_error(

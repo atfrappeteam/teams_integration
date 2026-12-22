@@ -125,11 +125,13 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		self.assertEqual(approver_payload["employee_email"], "rahul@example.com")
 		self.assertEqual(approver_payload["total_leave_days"], 3.0)
 		self.assertEqual(approver_payload["reason"], "Personal work")
+		self.assertNotIn("cost_center", approver_payload)
 
 		approval_card = build_leave_approval_card(approver_payload)
 		self.assertEqual(approval_card["type"], "AdaptiveCard")
 		self.assertEqual(approval_card["actions"][0]["data"]["action"], "Approve")
 		self.assertEqual(approval_card["actions"][1]["type"], "Action.ShowCard")
+		self.assertNotIn("Cost Center", json.dumps(approval_card))
 
 		resolved_card = build_leave_resolved_card(fake_doc, self.settings)
 		self.assertEqual(len(resolved_card["actions"]), 1)
@@ -145,7 +147,6 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		leave_type = self._ensure_leave_type("Teams Test Leave")
 		employee = self._ensure_employee(employee_user, approver_user, company)
 		self._ensure_leave_allocation(employee, leave_type, company)
-		cost_center = self._ensure_cost_center(company)
 
 		leave_doc = frappe.get_doc(
 			{
@@ -180,7 +181,7 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 			patch("frappe.enqueue") as mock_enqueue,
 		):
 			result = approve_leave_application(
-				leave_doc.name, approver_email=approver_user, cost_center=cost_center
+				leave_doc.name, approver_email=approver_user
 			)
 
 		self.assertTrue(result["ok"])
@@ -192,8 +193,7 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		leave_doc.reload()
 		self.assertEqual(leave_doc.status, "Approved")
 		self.assertEqual(leave_doc.docstatus, 1)
-		if leave_doc.meta.has_field("cost_center"):
-			self.assertEqual(leave_doc.cost_center, cost_center)
+		self.assertFalse(leave_doc.meta.has_field("cost_center"))
 		self.assertEqual(leave_doc.custom_teams_action_by, approver_user)
 		self.assertEqual(leave_doc.custom_teams_action_source, "Microsoft Teams")
 
@@ -278,7 +278,6 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		leave_type = self._ensure_leave_type("Teams Test Leave")
 		employee = self._ensure_employee(employee_user, approver_user, company)
 		self._ensure_leave_allocation(employee, leave_type, company)
-		cost_center = self._ensure_cost_center(company)
 
 		leave_doc = frappe.get_doc(
 			{
@@ -326,7 +325,6 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 			"value": {
 				"action": "Approve",
 				"leave_application": leave_doc.name,
-				"cost_center": cost_center,
 			},
 		}
 
@@ -712,12 +710,14 @@ class TestTeamsIntegrationSettings(FrappeTestCase):
 		self.assertEqual(payload["in_time"], "09:30")
 		self.assertEqual(payload["out_time"], "18:45")
 		self.assertEqual(payload["reason"], "Forgot to clock out")
+		self.assertNotIn("cost_center", payload)
 
 		card = build_attendance_regularization_approval_card(payload)
 		self.assertEqual(card["type"], "AdaptiveCard")
 		self.assertEqual(card["actions"][0]["data"]["action"], "Approve")
 		self.assertEqual(card["actions"][0]["data"]["attendance_regularization"], atr.name)
 		self.assertEqual(card["actions"][1]["type"], "Action.ShowCard")
+		self.assertNotIn("Cost Center", json.dumps(card))
 
 		with patch("frappe.enqueue") as mock_enqueue:
 			on_attendance_regularization_update(atr)

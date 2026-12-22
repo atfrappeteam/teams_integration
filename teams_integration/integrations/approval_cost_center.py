@@ -22,9 +22,20 @@ from teams_integration.integrations.leave_approval import (
 )
 
 COST_CENTER_FIELD = "cost_center"
+COST_CENTER_EXCLUDED_DOCTYPES = {"Leave Application", "Attendance Regularization"}
+
+
+def _doc_doctype(doc) -> str:
+	doctype = getattr(doc, "doctype", None)
+	if not doctype:
+		meta = getattr(doc, "meta", None)
+		doctype = getattr(meta, "name", None) or getattr(meta, "dt", None)
+	return (doctype or "").strip()
 
 
 def has_cost_center_field(doc) -> bool:
+	if _doc_doctype(doc) in COST_CENTER_EXCLUDED_DOCTYPES:
+		return False
 	meta = getattr(doc, "meta", None)
 	if meta is None:
 		doctype = getattr(doc, "doctype", None)

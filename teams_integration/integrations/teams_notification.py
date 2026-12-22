@@ -572,9 +572,6 @@ def build_approver_payload(doc, settings) -> dict:
 		"leave_approver_email": approver_email,
 		"leave_approver_name": doc.leave_approver_name or get_fullname(doc.leave_approver),
 		"require_rejection_reason": cint(settings.require_rejection_reason),
-		"cost_center": get_cost_center_context(
-			doc, target_status="Approved", submits_without_workflow=True
-		),
 		"print_formats": get_enabled_print_formats("Leave Application"),
 		"print_url": get_print_url("Leave Application", doc.name, settings) or None,
 	}
@@ -748,9 +745,6 @@ def build_attendance_regularization_approver_payload(doc, settings, approver: st
 		"leave_approver_email": approver_email,
 		"leave_approver_name": get_fullname(approver_user) if approver_user else "",
 		"require_rejection_reason": cint(settings.require_rejection_reason),
-		"cost_center": get_cost_center_context(
-			doc, target_status="Approved", submits_without_workflow=True
-		),
 		"print_formats": get_enabled_print_formats("Attendance Regularization"),
 		"print_url": get_print_url("Attendance Regularization", doc.name, settings) or None,
 	}
