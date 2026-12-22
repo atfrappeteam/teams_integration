@@ -1388,7 +1388,15 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				doctype="Leave Application",
 			)
 
-	if isinstance(value, dict) and value.get("action") in ("quick_query", "submit_leave_request", "submit_attendance_regularization", "submit_expense_claim"):
+	if isinstance(value, dict) and value.get("action") in (
+		"quick_query",
+		"submit_leave_request",
+		"submit_attendance_regularization",
+		"submit_expense_claim",
+		"daily_summary_present",
+		"daily_summary_birthdays",
+		"daily_summary_birthday_wish",
+	):
 		if not resolved_email:
 			send_bot_text_reply(
 				service_url,
@@ -1398,6 +1406,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 			)
 			return {"ok": True}
 		from teams_integration.integrations.teams_assistant import (
+			handle_daily_summary_action,
 			handle_quick_query,
 			handle_submit_attendance_regularization,
 			handle_submit_expense_claim,
@@ -1407,6 +1416,19 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 		if value.get("action") == "quick_query":
 			handle_quick_query(
 				query=value.get("query") or "",
+				resolved_email=resolved_email,
+				service_url=service_url,
+				conversation_id=conversation_id,
+				settings=settings,
+				sender=sender,
+			)
+		elif value.get("action") in (
+			"daily_summary_present",
+			"daily_summary_birthdays",
+			"daily_summary_birthday_wish",
+		):
+			handle_daily_summary_action(
+				value=value,
 				resolved_email=resolved_email,
 				service_url=service_url,
 				conversation_id=conversation_id,
