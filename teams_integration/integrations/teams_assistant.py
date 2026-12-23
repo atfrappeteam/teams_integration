@@ -4321,6 +4321,245 @@ def _get_team_todays_birthday_employees(team_ids: list[str], date: str) -> list[
 	]
 
 
+def _build_daily_summary_popup_card(
+	title: str,
+	subtitle: str,
+	headers: list[str],
+	widths: list[int],
+	rows: list[list[str]],
+) -> dict[str, Any]:
+	body: list[dict[str, Any]] = [
+		{
+			"type": "TextBlock",
+			"text": title,
+			"weight": "Bolder",
+			"size": "Large",
+			"color": "Accent",
+			"wrap": True,
+		},
+		{
+			"type": "TextBlock",
+			"text": subtitle,
+			"isSubtle": True,
+			"size": "Small",
+			"spacing": "None",
+			"wrap": True,
+		},
+	]
+	if not rows:
+		body.append(
+			{
+				"type": "TextBlock",
+				"text": "No records found.",
+				"size": "Medium",
+				"spacing": "Medium",
+				"wrap": True,
+			}
+		)
+	else:
+		table_rows: list[dict[str, Any]] = [
+			{
+				"type": "TableRow",
+				"style": "accent",
+				"cells": [
+					{
+						"type": "TableCell",
+						"items": [
+							{
+								"type": "TextBlock",
+								"text": header,
+								"weight": "Bolder",
+								"size": "Small",
+								"color": "Accent",
+								"wrap": True,
+							}
+						],
+					}
+					for header in headers
+				],
+			}
+		]
+		for idx, row in enumerate(rows):
+			table_rows.append(
+				{
+					"type": "TableRow",
+					"style": "emphasis" if idx % 2 == 1 else "default",
+					"cells": [
+						{
+							"type": "TableCell",
+							"verticalContentAlignment": "Center",
+							"items": [
+								{
+									"type": "TextBlock",
+									"text": str(value or "-"),
+									"size": "Small",
+									"wrap": True,
+								}
+							],
+						}
+						for value in row
+					],
+				}
+			)
+		body.append(
+			{
+				"type": "Table",
+				"spacing": "Medium",
+				"firstRowAsHeader": True,
+				"showGridLines": True,
+				"gridStyle": "accent",
+				"columns": [{"width": width} for width in widths],
+				"rows": table_rows,
+			}
+		)
+	return {
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type": "AdaptiveCard",
+		"version": "1.5",
+		"body": body,
+	}
+
+
+def _get_daily_summary_team_members(team_ids: list[str]) -> list[dict[str, Any]]:
+	if not team_ids:
+		return []
+	return frappe.get_all(
+		"Employee",
+		filters={"name": ["in", team_ids], "status": "Active"},
+		fields=["name", "employee_name", "designation", "department", "date_of_birth"],
+		order_by="employee_name asc",
+		limit=200,
+	)
+
+
+def build_daily_summary_metric_task(
+	metric: str,
+	action_date: str,
+	resolved_email: str,
+) -> dict[str, Any]:
+	"""Build a Teams task-module popup payload for a daily summary metric click."""
+	metric = (metric or "").strip()
+	action_date = (action_date or "").strip() or nowdate()
+	date_label = format_date(action_date)
+
+	manager = _get_employee_for_user(resolved_email)
+	if not manager:
+		card = _build_daily_summary_popup_card(
+			"Daily Summary",
+			"Could not find an active Employee linked to your email.",
+			[],
+			[],
+			[],
+		)
+		return {"title": "Daily Summary", "height": 320, "width": 680, "card": card}
+
+	team_ids = [
+		emp_id for emp_id in _get_subordinate_employee_ids([manager["name"]]) if emp_id != manager["name"]
+	]
+	members = _get_daily_summary_team_members(team_ids)
+
+	title = "Daily Summary"
+	subtitle = date_label
+	headers: list[str] = ["Employee", "Department"]
+	widths = [3, 2]
+	rows: list[list[str]] = []
+
+	if metric == "total":
+		title = f"Total Employees ({len(members)})"
+		subtitle = f"Active team members — {date_label}"
+		headers = ["Employee", "Designation", "Department"]
+		widths = [3, 2, 2]
+		rows = [
+			[m.get("employee_name") or m.get("name"), m.get("designation") or "-", m.get("department") or "-"]
+			for m in members
+		]
+	elif metric == "present":
+		present_ids = _get_team_present_ids(team_ids, action_date)
+		present_members = [m for m in members if m.get("name") in present_ids]
+		title = f"Present Employees ({len(present_members)})"
+		subtitle = f"Employees present — {date_label}"
+		rows = [
+			[m.get("employee_name") or m.get("name"), m.get("department") or "-"]
+			for m in present_members
+		]
+	elif metric == "absent":
+		present_ids = _get_team_present_ids(team_ids, action_date)
+		on_leave_ids = _get_team_on_leave_ids(team_ids, action_date)
+		absent_members = [
+			m for m in members if m.get("name") not in present_ids and m.get("name") not in on_leave_ids
+		]
+		title = f"Absent Employees ({len(absent_members)})"
+		subtitle = f"Employees absent — {date_label}"
+		rows = [
+			[m.get("employee_name") or m.get("name"), m.get("department") or "-"]
+			for m in absent_members
+		]
+	elif metric == "on_leave":
+		on_leave_ids = _get_team_on_leave_ids(team_ids, action_date)
+		on_leave_members = [m for m in members if m.get("name") in on_leave_ids]
+		leave_type_map: dict[str, str] = {}
+		if on_leave_ids:
+			attendance_rows = frappe.get_all(
+				"Attendance",
+				filters={
+					"employee": ["in", list(on_leave_ids)],
+					"attendance_date": action_date,
+					"status": "On Leave",
+					"docstatus": 1,
+				},
+				fields=["employee", "leave_type"],
+			)
+			for att in attendance_rows:
+				if att.get("employee") not in leave_type_map:
+					leave_type_map[att["employee"]] = att.get("leave_type") or "-"
+		title = f"On Leave ({len(on_leave_members)})"
+		subtitle = f"Employees on leave — {date_label}"
+		headers = ["Employee", "Department", "Leave Type"]
+		widths = [3, 2, 2]
+		rows = [
+			[
+				m.get("employee_name") or m.get("name"),
+				m.get("department") or "-",
+				leave_type_map.get(m.get("name") or "", "-"),
+			]
+			for m in on_leave_members
+		]
+	elif metric == "today_birthday":
+		birthdays = _get_team_todays_birthday_employees(team_ids, action_date)
+		title = f"🎂 Today's Birthdays ({len(birthdays)})"
+		subtitle = f"Team birthdays on {date_label}"
+		headers = ["Employee", "Department", "Birthday"]
+		widths = [3, 2, 2]
+		rows = [
+			[
+				emp.get("employee_name") or emp.get("name"),
+				emp.get("department") or "-",
+				format_date(emp.get("date_of_birth")) if emp.get("date_of_birth") else "-",
+			]
+			for emp in birthdays
+		]
+	elif metric == "upcoming_birthdays":
+		birthdays = _get_team_upcoming_birthday_employees(team_ids, action_date)
+		title = f"🎂 Upcoming Birthdays (Next 7 Days) ({len(birthdays)})"
+		subtitle = f"Team birthdays after {date_label}"
+		headers = ["Employee", "Department", "Birthday"]
+		widths = [3, 2, 2]
+		rows = [
+			[
+				emp.get("employee_name") or emp.get("name"),
+				emp.get("department") or "-",
+				format_date(emp.get("birthday_date")) if emp.get("birthday_date") else "-",
+			]
+			for emp in birthdays
+		]
+	else:
+		subtitle = "Unknown metric."
+		rows = []
+
+	card = _build_daily_summary_popup_card(title, subtitle, headers, widths, rows)
+	return {"title": title, "height": 520, "width": 720, "card": card}
+
+
 def _get_team_upcoming_birthday_employees(team_ids: list[str], date: str, days: int = 7) -> list[dict[str, Any]]:
 	if not team_ids:
 		return []
@@ -4676,17 +4915,22 @@ def send_daily_management_summary() -> None:
 			elif dob_md in upcoming_mds:
 				upcoming_birthdays += 1
 
-		present_action = {"action": "daily_summary_present", "date": today} if present else {"action": "quick_query", "query": "summary_present"}
-		birthday_action = {"action": "daily_summary_birthdays", "date": today}
-		upcoming_birthday_action = {"action": "daily_summary_birthdays", "date": today, "mode": "upcoming"}
+		def _metric_popup_action(metric: str) -> dict[str, Any]:
+			return {
+				"action": "daily_summary_metric_popup",
+				"metric": metric,
+				"date": today,
+				"msteams": {"type": "task/fetch"},
+			}
+
 		metrics = [
-			("Total Employees", total_employees, "", "Accent", {"action": "quick_query", "query": "summary_total"}),
-			("Present", present, "", "Good", present_action),
-			("Absent", absent, "", "Attention" if absent else "Default", {"action": "quick_query", "query": "summary_absent"}),
-			("On Leave", on_leave, "", "Warning" if on_leave else "Default", {"action": "quick_query", "query": "summary_on_leave"}),
+			("Total Employees", total_employees, "", "Accent", _metric_popup_action("total")),
+			("Present", present, "", "Good", _metric_popup_action("present")),
+			("Absent", absent, "", "Attention" if absent else "Default", _metric_popup_action("absent")),
+			("On Leave", on_leave, "", "Warning" if on_leave else "Default", _metric_popup_action("on_leave")),
 			("Pending Approvals", pending_approvals, "", "Warning" if pending_approvals else "Default", {"action": "quick_query", "query": "summary_pending_approvals"}),
-			("Today's Birthday", todays_birthdays, "", "Accent" if todays_birthdays else "Default", birthday_action),
-			("Upcoming Birthdays", upcoming_birthdays, "", "Default", upcoming_birthday_action),
+			("Today's Birthday", todays_birthdays, "", "Accent" if todays_birthdays else "Default", _metric_popup_action("today_birthday")),
+			("Upcoming Birthdays", upcoming_birthdays, "", "Default", _metric_popup_action("upcoming_birthdays")),
 		]
 
 		table_rows: list[dict[str, Any]] = [
