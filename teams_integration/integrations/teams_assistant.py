@@ -4547,12 +4547,6 @@ def send_daily_management_summary() -> None:
 			"version": "1.5",
 			"body": [
 				{
-					"type": "Image",
-					"url": birthday_img_url,
-					"size": "Stretch",
-					"altText": f"Happy Birthday, {first_name}!",
-				},
-				{
 					"type": "Container",
 					"style": "accent",
 					"bleed": True,
