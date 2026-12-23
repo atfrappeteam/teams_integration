@@ -68,6 +68,20 @@ def handle_quick_query(
 		_send_apply_regularization_card(resolved_email, service_url, conversation_id, settings)
 	elif query == "apply_expense":
 		_send_apply_expense_card(resolved_email, service_url, conversation_id, settings)
+	elif query == "summary_on_leave":
+		_send_attendance_on_leave_list(resolved_email, nowdate(), service_url, conversation_id, settings)
+	elif query == "summary_total":
+		_send_team_roster(resolved_email, service_url, conversation_id, settings)
+	elif query == "summary_present":
+		_send_summary_present_list(resolved_email, nowdate(), service_url, conversation_id, settings)
+	elif query == "summary_absent":
+		_send_summary_absent_list(resolved_email, nowdate(), service_url, conversation_id, settings)
+	elif query == "summary_pending_approvals":
+		_send_pending_approvals(resolved_email, service_url, conversation_id, settings)
+	elif query == "summary_todays_birthday":
+		_send_birthdays_query("today birthday", resolved_email, nowdate(), True, service_url, conversation_id, settings)
+	elif query == "summary_upcoming_birthdays":
+		_send_birthdays_query("upcoming birthday", resolved_email, nowdate(), False, service_url, conversation_id, settings)
 	elif query == "team_availability":
 		_send_team_availability(resolved_email, nowdate(), service_url, conversation_id, settings)
 	else:
@@ -163,7 +177,9 @@ def handle_text_message(
 		)
 		return
 
-	if "leave" in cleaned and any(k in cleaned for k in ("need", "apply", "want", "take", "request")):
+	if ("leave" in cleaned or any(h in cleaned for h in ("half day", "halfday", "half-day"))) and any(
+		k in cleaned for k in ("need", "apply", "want", "take", "request", "submit", "create")
+	):
 		if not _mentions_self(cleaned):
 			caller = _get_employee_for_user(resolved_email)
 			target_emp, err = _find_target_employee(raw_text, resolved_email, leave_type=leave_type)
@@ -212,8 +228,8 @@ def handle_text_message(
 		)
 		return
 
-	if any(k in cleaned for k in ("regularization", "regularize", "regularise")):
-		if any(k in cleaned for k in ("need", "apply", "want", "take", "request", "submit", "create", "regularize", "regularise")):
+	if any(k in cleaned for k in ("regularization", "regularize", "regularise", "work from home", "wfh")):
+		if any(k in cleaned for k in ("need", "apply", "want", "take", "request", "submit", "create", "correct", "regularize", "regularise", "work from home", "wfh")):
 			if not _mentions_self(cleaned):
 				caller = _get_employee_for_user(resolved_email)
 				target_emp, err = _find_target_employee(raw_text, resolved_email)
@@ -2517,6 +2533,158 @@ def _get_authorized_employee_ids(resolved_email: str) -> list[str] | None:
 	return _get_subordinate_employee_ids(root_ids)
 
 
+def _send_attendance_on_leave_list(
+	resolved_email: str,
+	target_date: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	"""Show employees marked On Leave in Attendance for target_date within authorized hierarchy."""
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	date_label = format_date(target_date)
+
+	filters: dict[str, Any] = {
+		"attendance_date": target_date,
+		"status": "On Leave",
+		"docstatus": ["<", 2],
+	}
+	if authorized_ids is not None:
+		if not authorized_ids:
+			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+			return
+		filters["employee"] = ["in", authorized_ids]
+
+	rows = frappe.get_all(
+		"Attendance",
+		filters=filters,
+		fields=["employee_name", "leave_type"],
+		order_by="employee_name asc",
+		limit=50,
+	)
+	if not rows:
+		send_bot_text_reply(service_url, conversation_id, f"No employees are marked **On Leave** in Attendance on {date_label}.", settings)
+		return
+
+	lines = "\n".join(
+		f"• **{r.employee_name}**" + (f" ({r.leave_type})" if r.get("leave_type") else "")
+		for r in rows
+	)
+	send_bot_text_reply(
+		service_url,
+		conversation_id,
+		f"**On Leave ({date_label} — {len(rows)}):**\n{lines}",
+		settings,
+	)
+
+
+def _send_summary_present_list(
+	resolved_email: str,
+	target_date: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	"""Show employees with Employee Checkin or WFH Attendance on target_date."""
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	date_label = format_date(target_date)
+	day_start = f"{target_date} 00:00:00"
+	day_end = f"{target_date} 23:59:59"
+
+	checkin_filters: dict[str, Any] = {"time": ["between", [day_start, day_end]]}
+	wfh_filters: dict[str, Any] = {"attendance_date": target_date, "status": "Work From Home", "docstatus": 1}
+	if authorized_ids is not None:
+		if not authorized_ids:
+			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+			return
+		checkin_filters["employee"] = ["in", authorized_ids]
+		wfh_filters["employee"] = ["in", authorized_ids]
+
+	present_ids = set(frappe.get_all("Employee Checkin", filters=checkin_filters, distinct=True, pluck="employee"))
+	present_ids |= set(frappe.get_all("Attendance", filters=wfh_filters, distinct=True, pluck="employee"))
+
+	if not present_ids:
+		send_bot_text_reply(service_url, conversation_id, f"No employees marked **Present** on {date_label}.", settings)
+		return
+
+	names = frappe.get_all(
+		"Employee",
+		filters={"name": ["in", list(present_ids)], "status": "Active"},
+		pluck="employee_name",
+		order_by="employee_name asc",
+	)
+	lines = "\n".join(f"• **{n}**" for n in names)
+	send_bot_text_reply(service_url, conversation_id, f"**Present ({date_label} — {len(names)}):**\n{lines}", settings)
+
+
+def _send_summary_absent_list(
+	resolved_email: str,
+	target_date: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	"""Show team members with no Employee Checkin, WFH, or Approved Leave on target_date."""
+	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	caller = _get_employee_for_user(resolved_email)
+	date_label = format_date(target_date)
+	day_start = f"{target_date} 00:00:00"
+	day_end = f"{target_date} 23:59:59"
+
+	emp_filters: dict[str, Any] = {"status": "Active"}
+	if authorized_ids is not None:
+		team_ids = [eid for eid in authorized_ids if not caller or eid != caller["name"]]
+		if not team_ids:
+			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+			return
+		emp_filters["name"] = ["in", team_ids]
+
+	all_team = frappe.get_all("Employee", filters=emp_filters, fields=["name", "employee_name"], order_by="employee_name asc")
+	team_ids = [e["name"] for e in all_team]
+	if not team_ids:
+		send_bot_text_reply(service_url, conversation_id, "No team members found.", settings)
+		return
+
+	present_ids = set(
+		frappe.get_all(
+			"Employee Checkin",
+			filters={"employee": ["in", team_ids], "time": ["between", [day_start, day_end]]},
+			distinct=True,
+			pluck="employee",
+		)
+	)
+	present_ids |= set(
+		frappe.get_all(
+			"Attendance",
+			filters={"employee": ["in", team_ids], "attendance_date": target_date, "status": "Work From Home", "docstatus": 1},
+			distinct=True,
+			pluck="employee",
+		)
+	)
+	on_leave_ids = set(
+		frappe.get_all(
+			"Leave Application",
+			filters={
+				"employee": ["in", team_ids],
+				"status": "Approved",
+				"docstatus": 1,
+				"from_date": ["<=", target_date],
+				"to_date": [">=", target_date],
+			},
+			distinct=True,
+			pluck="employee",
+		)
+	)
+
+	absent_members = [e for e in all_team if e["name"] not in present_ids and e["name"] not in on_leave_ids]
+	if not absent_members:
+		send_bot_text_reply(service_url, conversation_id, f"No employees are **Absent** on {date_label}.", settings)
+		return
+
+	lines = "\n".join(f"• **{e['employee_name']}**" for e in absent_members)
+	send_bot_text_reply(service_url, conversation_id, f"**Absent ({date_label} — {len(absent_members)}):**\n{lines}", settings)
+
+
 def _send_who_is_on_leave(
 	resolved_email: str,
 	target_date: str,
@@ -4306,16 +4474,16 @@ def send_daily_management_summary() -> None:
 			elif tomorrow_md <= dob_md <= week_md:
 				upcoming_birthdays += 1
 
-		present_action = {"action": "daily_summary_present", "date": today} if present else None
-		birthday_action = {"action": "daily_summary_birthdays", "date": today} if todays_birthdays else None
+		present_action = {"action": "daily_summary_present", "date": today} if present else {"action": "quick_query", "query": "summary_present"}
+		birthday_action = {"action": "daily_summary_birthdays", "date": today} if todays_birthdays else {"action": "quick_query", "query": "summary_todays_birthday"}
 		metrics = [
-			("Total Employees", total_employees, f"{base_url}/app/employee?status=Active", "Accent", None),
-			("Present", present, f"{base_url}/app/employee?status=Active", "Good", present_action),
-			("Absent", absent, f"{base_url}/app/attendance?attendance_date={today}&status=Absent", "Attention" if absent else "Default", None),
-			("On Leave", on_leave, f"{base_url}/app/attendance?attendance_date={today}&status=On%20Leave", "Warning" if on_leave else "Default", None),
-			("Pending Approvals", pending_approvals, f"{base_url}/app/leave-application?status=Open", "Warning" if pending_approvals else "Default", None),
-			("Today's Birthday", todays_birthdays, f"{base_url}/app/employee?status=Active", "Accent" if todays_birthdays else "Default", birthday_action),
-			("Upcoming Birthdays", upcoming_birthdays, f"{base_url}/app/employee?status=Active", "Default", None),
+			("Total Employees", total_employees, "", "Accent", {"action": "quick_query", "query": "summary_total"}),
+			("Present", present, "", "Good", present_action),
+			("Absent", absent, "", "Attention" if absent else "Default", {"action": "quick_query", "query": "summary_absent"}),
+			("On Leave", on_leave, "", "Warning" if on_leave else "Default", {"action": "quick_query", "query": "summary_on_leave"}),
+			("Pending Approvals", pending_approvals, "", "Warning" if pending_approvals else "Default", {"action": "quick_query", "query": "summary_pending_approvals"}),
+			("Today's Birthday", todays_birthdays, "", "Accent" if todays_birthdays else "Default", birthday_action),
+			("Upcoming Birthdays", upcoming_birthdays, "", "Default", {"action": "quick_query", "query": "summary_upcoming_birthdays"}),
 		]
 
 		table_rows: list[dict[str, Any]] = [
@@ -4410,6 +4578,11 @@ def send_daily_management_summary() -> None:
 				},
 			],
 			"actions": [
+				{
+					"type": "Action.Submit",
+					"title": f"On Leave ({on_leave})",
+					"data": {"action": "quick_query", "query": "summary_on_leave"},
+				},
 				{
 					"type": "Action.OpenUrl",
 					"title": "Review Approvals",
