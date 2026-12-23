@@ -4547,6 +4547,12 @@ def send_daily_management_summary() -> None:
 			"version": "1.5",
 			"body": [
 				{
+					"type": "Image",
+					"url": birthday_img_url,
+					"size": "Stretch",
+					"altText": f"Happy Birthday, {first_name}!",
+				},
+				{
 					"type": "Container",
 					"style": "accent",
 					"bleed": True,
@@ -4606,5 +4612,332 @@ def send_daily_management_summary() -> None:
 		except Exception:
 			frappe.log_error(
 				title=f"Teams Daily Summary Error ({mgr_email})",
+				message=frappe.get_traceback(),
+			)
+
+
+def send_daily_birthday_wishes() -> None:
+	"""Cron (12:01 AM): Send a modern Happy Birthday Adaptive Card to employees whose birthday is today."""
+	try:
+		settings = frappe.get_single("Teams Integration Settings")
+	except Exception:
+		return
+
+	if not cint(settings.enabled) or settings.integration_mode != "Direct Microsoft Teams Bot":
+		return
+
+	from teams_integration.integrations.teams_bot import send_bot_adaptive_card
+
+	today = nowdate()
+	today_md = today[5:]
+	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
+	birthday_img_url = f"{base_url}/assets/teams_integration/images/birthday-banner.jpg"
+	employees = frappe.get_all(
+		"Employee",
+		filters={"status": "Active", "date_of_birth": ["is", "set"], "user_id": ["is", "set"]},
+		fields=["name", "employee_name", "first_name", "user_id", "department", "company", "date_of_birth"],
+	)
+
+	for emp in employees:
+		if not emp.get("date_of_birth") or str(emp.date_of_birth)[5:] != today_md:
+			continue
+
+		emp_email = (emp.get("user_id") or "").strip().lower()
+		if not emp_email or "@" not in emp_email:
+			continue
+
+		first_name = (emp.get("first_name") or emp.get("employee_name") or "there").split()[0]
+		company_name = emp.get("company") or "Your Team"
+
+		card = {
+			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+			"type": "AdaptiveCard",
+			"version": "1.5",
+			"body": [
+				{
+					"type": "Image",
+					"url": birthday_img_url,
+					"size": "Stretch",
+					"altText": f"Happy Birthday, {first_name}!",
+				},
+				{
+					"type": "Container",
+					"style": "accent",
+					"bleed": True,
+					"items": [
+						{
+							"type": "ColumnSet",
+							"columns": [
+								{
+									"type": "Column",
+									"width": "stretch",
+									"items": [
+										{
+											"type": "TextBlock",
+											"text": "✨ SPECIAL CELEBRATION ✨",
+											"size": "Small",
+											"weight": "Bolder",
+											"color": "Accent",
+										},
+										{
+											"type": "TextBlock",
+											"text": f"🎂 Happy Birthday, {first_name}!",
+											"weight": "Bolder",
+											"size": "ExtraLarge",
+											"color": "Accent",
+											"spacing": "Small",
+											"wrap": True,
+										},
+										{
+											"type": "TextBlock",
+											"text": f"Warmest wishes from everyone at {company_name}",
+											"isSubtle": True,
+											"spacing": "None",
+											"size": "Small",
+											"wrap": True,
+										},
+									],
+								},
+								{
+									"type": "Column",
+									"width": "auto",
+									"verticalContentAlignment": "Center",
+									"items": [
+										{
+											"type": "TextBlock",
+											"text": "🎉🥳🎂",
+											"size": "ExtraLarge",
+										}
+									],
+								},
+							],
+						}
+					],
+				},
+				{
+					"type": "ColumnSet",
+					"spacing": "Medium",
+					"columns": [
+						{
+							"type": "Column",
+							"width": "stretch",
+							"style": "good",
+							"items": [
+								{"type": "TextBlock", "text": "🎈 Celebrate", "weight": "Bolder", "size": "Small", "horizontalAlignment": "Center", "color": "Good"},
+								{"type": "TextBlock", "text": "Your Day!", "size": "Small", "horizontalAlignment": "Center", "spacing": "None"},
+							],
+						},
+						{
+							"type": "Column",
+							"width": "stretch",
+							"style": "accent",
+							"items": [
+								{"type": "TextBlock", "text": "🌟 Wishing You", "weight": "Bolder", "size": "Small", "horizontalAlignment": "Center", "color": "Accent"},
+								{"type": "TextBlock", "text": "Joy & Health", "size": "Small", "horizontalAlignment": "Center", "spacing": "None"},
+							],
+						},
+						{
+							"type": "Column",
+							"width": "stretch",
+							"style": "warning",
+							"items": [
+								{"type": "TextBlock", "text": "🚀 Here's To", "weight": "Bolder", "size": "Small", "horizontalAlignment": "Center", "color": "Warning"},
+								{"type": "TextBlock", "text": "Great Success", "size": "Small", "horizontalAlignment": "Center", "spacing": "None"},
+							],
+						},
+					],
+				},
+				{
+					"type": "Container",
+					"style": "emphasis",
+					"spacing": "Medium",
+					"items": [
+						{
+							"type": "TextBlock",
+							"text": f"Dear {first_name}, thank you for being a valued part of {company_name}. May this year bring you endless happiness, new milestones, and wonderful memories!",
+							"wrap": True,
+							"size": "Medium",
+						}
+					],
+				},
+			],
+		}
+		try:
+			send_bot_adaptive_card(
+				emp_email,
+				card,
+				settings,
+				summary_text=f"🎂 Happy Birthday, {first_name}!",
+			)
+		except Exception:
+			frappe.log_error(
+				title=f"Teams Daily Birthday Wish Error ({emp_email})",
+				message=frappe.get_traceback(),
+			)
+
+
+def send_daily_work_anniversary_wishes() -> None:
+	"""Cron (12:01 AM): Send a modern Work Anniversary Adaptive Card to employees celebrating today."""
+	try:
+		settings = frappe.get_single("Teams Integration Settings")
+	except Exception:
+		return
+
+	if not cint(settings.enabled) or settings.integration_mode != "Direct Microsoft Teams Bot":
+		return
+
+	from teams_integration.integrations.teams_bot import send_bot_adaptive_card
+
+	today = nowdate()
+	today_dt = getdate(today)
+	today_md = today[5:]
+	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
+	anniversary_img_url = f"{base_url}/assets/teams_integration/images/work-anniversary-banner.jpg"
+	employees = frappe.get_all(
+		"Employee",
+		filters={"status": "Active", "date_of_joining": ["is", "set"], "user_id": ["is", "set"]},
+		fields=["name", "employee_name", "first_name", "user_id", "company", "date_of_joining"],
+	)
+
+	for emp in employees:
+		doj = emp.get("date_of_joining")
+		if not doj or str(doj)[5:] != today_md:
+			continue
+
+		years = today_dt.year - getdate(doj).year
+		if years < 1:
+			continue
+
+		emp_email = (emp.get("user_id") or "").strip().lower()
+		if not emp_email or "@" not in emp_email:
+			continue
+
+		first_name = (emp.get("first_name") or emp.get("employee_name") or "there").split()[0]
+		company_name = emp.get("company") or "Your Team"
+		year_label = f"{years} Year" if years == 1 else f"{years} Years"
+
+		card = {
+			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+			"type": "AdaptiveCard",
+			"version": "1.5",
+			"body": [
+				{
+					"type": "Image",
+					"url": anniversary_img_url,
+					"size": "Stretch",
+					"altText": f"Happy Work Anniversary, {first_name}!",
+				},
+				{
+					"type": "Container",
+					"style": "accent",
+					"bleed": True,
+					"items": [
+						{
+							"type": "ColumnSet",
+							"columns": [
+								{
+									"type": "Column",
+									"width": "stretch",
+									"items": [
+										{
+											"type": "TextBlock",
+											"text": f"✨ {year_label.upper()} MILESTONE ✨",
+											"size": "Small",
+											"weight": "Bolder",
+											"color": "Accent",
+										},
+										{
+											"type": "TextBlock",
+											"text": f"🏆 Happy Work Anniversary, {first_name}!",
+											"weight": "Bolder",
+											"size": "ExtraLarge",
+											"color": "Accent",
+											"spacing": "Small",
+											"wrap": True,
+										},
+										{
+											"type": "TextBlock",
+											"text": f"Celebrating {year_label} with {company_name}",
+											"isSubtle": True,
+											"spacing": "None",
+											"size": "Small",
+											"wrap": True,
+										},
+									],
+								},
+								{
+									"type": "Column",
+									"width": "auto",
+									"verticalContentAlignment": "Center",
+									"items": [
+										{
+											"type": "TextBlock",
+											"text": "🎊🏆",
+											"size": "ExtraLarge",
+										}
+									],
+								},
+							],
+						}
+					],
+				},
+				{
+					"type": "ColumnSet",
+					"spacing": "Medium",
+					"columns": [
+						{
+							"type": "Column",
+							"width": "stretch",
+							"style": "good",
+							"items": [
+								{"type": "TextBlock", "text": f"🏅 {year_label}", "weight": "Bolder", "size": "Small", "horizontalAlignment": "Center", "color": "Good"},
+								{"type": "TextBlock", "text": "Milestone", "size": "Small", "horizontalAlignment": "Center", "spacing": "None"},
+							],
+						},
+						{
+							"type": "Column",
+							"width": "stretch",
+							"style": "accent",
+							"items": [
+								{"type": "TextBlock", "text": "💼 Dedication", "weight": "Bolder", "size": "Small", "horizontalAlignment": "Center", "color": "Accent"},
+								{"type": "TextBlock", "text": "& Impact", "size": "Small", "horizontalAlignment": "Center", "spacing": "None"},
+							],
+						},
+						{
+							"type": "Column",
+							"width": "stretch",
+							"style": "warning",
+							"items": [
+								{"type": "TextBlock", "text": "🌟 Thank You", "weight": "Bolder", "size": "Small", "horizontalAlignment": "Center", "color": "Warning"},
+								{"type": "TextBlock", "text": "For Everything", "size": "Small", "horizontalAlignment": "Center", "spacing": "None"},
+							],
+						},
+					],
+				},
+				{
+					"type": "Container",
+					"style": "emphasis",
+					"spacing": "Medium",
+					"items": [
+						{
+							"type": "TextBlock",
+							"text": f"Congratulations on completing {year_label} with {company_name}, {first_name}! Thank you for your hard work, commitment, and contributions to our success.",
+							"wrap": True,
+							"size": "Medium",
+						}
+					],
+				},
+			],
+		}
+		try:
+			send_bot_adaptive_card(
+				emp_email,
+				card,
+				settings,
+				summary_text=f"🏆 Happy {year_label} Work Anniversary, {first_name}!",
+			)
+		except Exception:
+			frappe.log_error(
+				title=f"Teams Daily Work Anniversary Error ({emp_email})",
 				message=frappe.get_traceback(),
 			)
