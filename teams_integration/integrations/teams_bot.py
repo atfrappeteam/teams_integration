@@ -1456,6 +1456,23 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 	if activity_type == "invoke" and (activity.get("name") or "").lower() == "task/fetch":
 		invoke_val = activity.get("value") or {}
 		data = invoke_val.get("data") if isinstance(invoke_val.get("data"), dict) else invoke_val
+		if isinstance(data, dict) and (data.get("action") or "").strip() == "daily_summary_metric_popup":
+			from werkzeug.wrappers import Response
+
+			from frappe.utils import nowdate
+			from teams_integration.integrations.teams_assistant import build_daily_summary_metric_task
+
+			task_value = build_daily_summary_metric_task(
+				metric=(data.get("metric") or "").strip(),
+				action_date=(data.get("date") or "").strip() or nowdate(),
+				resolved_email=resolved_email,
+			)
+			return Response(
+				json.dumps({"task": {"type": "continue", "value": task_value}}),
+				status=200,
+				mimetype="application/json",
+			)
+
 		raw_upload_url = (data.get("upload_url") or "").strip() if isinstance(data, dict) else ""
 
 		# Always rebuild the upload URL from the Teams Integration Settings of the

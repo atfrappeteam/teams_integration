@@ -54,6 +54,10 @@ doc_events = {
 
 scheduler_events = {
 	"cron": {
+		"1 0 * * *": [
+			"teams_integration.integrations.teams_assistant.send_daily_birthday_wishes",
+			"teams_integration.integrations.teams_assistant.send_daily_work_anniversary_wishes",
+		],
 		"30 10 * * *": [
 			"teams_integration.integrations.teams_assistant.send_daily_management_summary",
 		],
