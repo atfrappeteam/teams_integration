@@ -4451,7 +4451,15 @@ def build_daily_summary_metric_task(
 			[],
 			[],
 		)
-		return {"title": "Daily Summary", "height": 320, "width": 680, "card": card}
+		return {
+			"title": "Daily Summary",
+			"height": 320,
+			"width": 680,
+			"card": {
+				"contentType": "application/vnd.microsoft.card.adaptive",
+				"content": card,
+			},
+		}
 
 	team_ids = [
 		emp_id for emp_id in _get_subordinate_employee_ids([manager["name"]]) if emp_id != manager["name"]
@@ -4557,7 +4565,15 @@ def build_daily_summary_metric_task(
 		rows = []
 
 	card = _build_daily_summary_popup_card(title, subtitle, headers, widths, rows)
-	return {"title": title, "height": 520, "width": 720, "card": card}
+	return {
+		"title": title,
+		"height": 520,
+		"width": 720,
+		"card": {
+			"contentType": "application/vnd.microsoft.card.adaptive",
+			"content": card,
+		},
+	}
 
 
 def _get_team_upcoming_birthday_employees(team_ids: list[str], date: str, days: int = 7) -> list[dict[str, Any]]:

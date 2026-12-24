@@ -1503,27 +1503,30 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 					"height": 320,
 					"width": 520,
 					"card": {
-						"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-						"type": "AdaptiveCard",
-						"version": "1.4",
-						"body": [
-							{
-								"type": "TextBlock",
-								"text": "Receipt upload link is not publicly reachable",
-								"weight": "Bolder",
-								"size": "Medium",
-								"wrap": True,
-							},
-							{
-								"type": "TextBlock",
-								"text": (
-									"Set a public HTTPS URL in Teams Integration Settings > "
-									"ERPNext Base URL (no port/localhost), then re-download and "
-									"re-upload the Teams app manifest."
-								),
-								"wrap": True,
-							},
-						],
+						"contentType": "application/vnd.microsoft.card.adaptive",
+						"content": {
+							"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+							"type": "AdaptiveCard",
+							"version": "1.4",
+							"body": [
+								{
+									"type": "TextBlock",
+									"text": "Receipt upload link is not publicly reachable",
+									"weight": "Bolder",
+									"size": "Medium",
+									"wrap": True,
+								},
+								{
+									"type": "TextBlock",
+									"text": (
+										"Set a public HTTPS URL in Teams Integration Settings > "
+										"ERPNext Base URL (no port/localhost), then re-download and "
+										"re-upload the Teams app manifest."
+									),
+									"wrap": True,
+								},
+							],
+						},
 					},
 				}
 			else:
