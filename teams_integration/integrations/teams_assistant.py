@@ -7,6 +7,7 @@ import re
 import secrets
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 import frappe
 from frappe import _
@@ -2056,6 +2057,15 @@ def _send_card(service_url: str, conversation_id: str, card: dict[str, Any], sum
 	)
 
 
+def _get_card_reference_fields(doctype: str) -> list[str]:
+	meta = frappe.get_meta(doctype)
+	return [
+		field
+		for field in ("custom_teams_card_activity_id", "custom_teams_card_conversation_id")
+		if meta.has_field(field)
+	]
+
+
 def _get_pending_approval_rows(resolved_email: str, limit: int | None = 10) -> list[dict[str, Any]]:
 	"""Return pending approvals handled by ``resolved_email`` across Leave, Expense and Regularization."""
 	rows: list[dict[str, Any]] = []
@@ -2065,7 +2075,15 @@ def _get_pending_approval_rows(resolved_email: str, limit: int | None = 10) -> l
 		pending_leaves = frappe.get_all(
 			"Leave Application",
 			filters={"leave_approver": resolved_email, "status": "Open", "docstatus": 0},
-			fields=["name", "employee_name", "leave_type", "from_date", "to_date", "total_leave_days"],
+			fields=[
+				"name",
+				"employee_name",
+				"leave_type",
+				"from_date",
+				"to_date",
+				"total_leave_days",
+				*_get_card_reference_fields("Leave Application"),
+			],
 			order_by="creation desc",
 			limit=max_rows,
 		)
@@ -2080,6 +2098,8 @@ def _get_pending_approval_rows(resolved_email: str, limit: int | None = 10) -> l
 						f"{row.leave_type or '-'}: {format_date(row.from_date)} – "
 						f"{format_date(row.to_date)} ({flt(row.total_leave_days):g}d)"
 					),
+					"card_activity_id": (row.get("custom_teams_card_activity_id") or "").strip(),
+					"card_conversation_id": (row.get("custom_teams_card_conversation_id") or "").strip(),
 				}
 			)
 	except Exception:
@@ -2092,7 +2112,12 @@ def _get_pending_approval_rows(resolved_email: str, limit: int | None = 10) -> l
 				pending_expenses = frappe.get_all(
 					"Expense Claim",
 					filters={"expense_approver": resolved_email, "approval_status": "Draft", "docstatus": 0},
-					fields=["name", "employee_name", "total_claimed_amount"],
+					fields=[
+						"name",
+						"employee_name",
+						"total_claimed_amount",
+						*_get_card_reference_fields("Expense Claim"),
+					],
 					order_by="creation desc",
 					limit=max_rows,
 				)
@@ -2104,6 +2129,8 @@ def _get_pending_approval_rows(resolved_email: str, limit: int | None = 10) -> l
 							"kind": "Expense",
 							"employee": row.employee_name or row.name,
 							"detail": f"Claim amount: {flt(row.total_claimed_amount):,.2f}",
+							"card_activity_id": (row.get("custom_teams_card_activity_id") or "").strip(),
+							"card_conversation_id": (row.get("custom_teams_card_conversation_id") or "").strip(),
 						}
 					)
 			except Exception:
@@ -2118,6 +2145,7 @@ def _get_pending_approval_rows(resolved_email: str, limit: int | None = 10) -> l
 				fields.append(to_field)
 			if meta.has_field("attendance_status"):
 				fields.append("attendance_status")
+			fields.extend(_get_card_reference_fields("Attendance Regularization"))
 			try:
 				pending_regs = frappe.get_all(
 					"Attendance Regularization",
@@ -2144,6 +2172,8 @@ def _get_pending_approval_rows(resolved_email: str, limit: int | None = 10) -> l
 							"kind": "Regularization",
 							"employee": row.employee_name or row.name,
 							"detail": detail,
+							"card_activity_id": (row.get("custom_teams_card_activity_id") or "").strip(),
+							"card_conversation_id": (row.get("custom_teams_card_conversation_id") or "").strip(),
 						}
 					)
 			except Exception:
@@ -2153,6 +2183,19 @@ def _get_pending_approval_rows(resolved_email: str, limit: int | None = 10) -> l
 				)
 
 	return rows
+
+
+def _get_teams_message_url(conversation_id: str, activity_id: str) -> str:
+	"""Return a Microsoft Teams deep link to a specific bot message, or an empty string."""
+	chat_id = (conversation_id or "").strip()
+	message_id = (activity_id or "").strip()
+	if not (chat_id and message_id):
+		return ""
+	context = quote('{"contextType":"chat"}', safe="")
+	return (
+		f"https://teams.microsoft.com/l/message/{quote(chat_id, safe=':@')}/"
+		f"{quote(message_id, safe=':@')}?context={context}"
+	)
 
 
 def _get_pending_approval_url(base_url: str, doctype: str, docname: str) -> str:
@@ -2173,6 +2216,10 @@ def _send_pending_approvals(resolved_email: str, service_url: str, conversation_
 	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
 	for row in rows:
 		row["url"] = _get_pending_approval_url(base_url, row["doctype"], row["docname"])
+		row["link_url"] = (
+			_get_teams_message_url(row.get("card_conversation_id"), row.get("card_activity_id"))
+			or row["url"]
+		)
 	total_count = len(rows)
 
 	table_rows: list[dict[str, Any]] = [
@@ -2204,7 +2251,7 @@ def _send_pending_approvals(resolved_email: str, service_url: str, conversation_
 						"items": [
 							{
 								"type": "TextBlock",
-								"text": f"[{row['employee']}]({row['url']})",
+								"text": f"[{row['employee']}]({row['link_url']})",
 								"size": "Small",
 								"weight": "Bolder",
 								"color": "Accent",
@@ -2223,7 +2270,7 @@ def _send_pending_approvals(resolved_email: str, service_url: str, conversation_
 						"items": [
 							{
 								"type": "TextBlock",
-								"text": f"[Open]({row['url']})",
+								"text": f"[Open]({row['link_url']})",
 								"size": "Small",
 								"weight": "Bolder",
 								"color": "Accent",
