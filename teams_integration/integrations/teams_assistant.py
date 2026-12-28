@@ -2251,10 +2251,9 @@ def _send_pending_approvals(resolved_email: str, service_url: str, conversation_
 						"items": [
 							{
 								"type": "TextBlock",
-								"text": f"[{row['employee']}]({row['link_url']})",
+								"text": row["employee"],
 								"size": "Small",
 								"weight": "Bolder",
-								"color": "Accent",
 								"wrap": True,
 							}
 						],
@@ -2269,12 +2268,18 @@ def _send_pending_approvals(resolved_email: str, service_url: str, conversation_
 						"verticalContentAlignment": "Center",
 						"items": [
 							{
-								"type": "TextBlock",
-								"text": f"[Open]({row['link_url']})",
-								"size": "Small",
-								"weight": "Bolder",
-								"color": "Accent",
-								"wrap": True,
+								"type": "ActionSet",
+								"actions": [
+									{
+										"type": "Action.Submit",
+										"title": "Open",
+										"data": {
+											"action": "open_pending_approval",
+											"doctype": row["doctype"],
+											"docname": row["docname"],
+										},
+									}
+								],
 							}
 						],
 					},
@@ -2286,6 +2291,7 @@ def _send_pending_approvals(resolved_email: str, service_url: str, conversation_
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",
 		"version": "1.5",
+		"msteams": {"width": "Full"},
 		"body": [
 			{
 				"type": "TextBlock",
@@ -2300,7 +2306,7 @@ def _send_pending_approvals(resolved_email: str, service_url: str, conversation_
 				"firstRowAsHeader": True,
 				"showGridLines": True,
 				"gridStyle": "accent",
-				"columns": [{"width": 1}, {"width": 2}, {"width": 3}, {"width": 1}],
+				"columns": [{"width": 2}, {"width": 2}, {"width": 4}, {"width": 2}],
 				"rows": table_rows,
 			},
 		],
@@ -2313,6 +2319,58 @@ def _send_pending_approvals(resolved_email: str, service_url: str, conversation_
 		],
 	}
 	_send_card(service_url, conversation_id, card, f"Pending Approvals ({total_count})", settings)
+
+
+def handle_open_pending_approval(
+	value: dict[str, Any],
+	resolved_email: str,
+	service_url: str,
+	conversation_id: str,
+	settings,
+) -> None:
+	"""Send the interactive approval card for a clicked pending approval item in Teams."""
+	doctype = (value.get("doctype") or "").strip()
+	docname = (value.get("docname") or "").strip()
+	if not doctype or not docname:
+		send_bot_text_reply(service_url, conversation_id, "Invalid approval item.", settings)
+		return
+
+	try:
+		doc = frappe.get_doc(doctype, docname)
+	except Exception:
+		send_bot_text_reply(service_url, conversation_id, f"Could not find {doctype} {docname}.", settings)
+		return
+
+	from teams_integration.integrations.teams_bot import (
+		build_attendance_regularization_approval_card,
+		build_expense_claim_approval_card,
+		build_leave_approval_card,
+	)
+	from teams_integration.integrations.teams_notification import (
+		build_approver_payload,
+		build_attendance_regularization_approver_payload,
+		build_expense_claim_approver_payload,
+		resolve_leave_approver,
+	)
+
+	if doctype == "Leave Application":
+		payload = build_approver_payload(doc, settings)
+		card = build_leave_approval_card(payload)
+		summary = f"Leave Approval Request: {doc.employee_name} ({doc.name})"
+	elif doctype == "Expense Claim":
+		payload = build_expense_claim_approver_payload(doc, settings)
+		card = build_expense_claim_approval_card(payload)
+		summary = f"Expense Claim Approval Request: {doc.employee_name} ({doc.name})"
+	elif doctype == "Attendance Regularization":
+		approver = resolve_leave_approver(doc)
+		payload = build_attendance_regularization_approver_payload(doc, settings, approver=approver)
+		card = build_attendance_regularization_approval_card(payload)
+		summary = f"Attendance Regularization Approval Request: {doc.employee_name} ({doc.name})"
+	else:
+		send_bot_text_reply(service_url, conversation_id, f"Unsupported approval type: {doctype}", settings)
+		return
+
+	_send_card(service_url, conversation_id, card, summary, settings)
 
 
 def _handle_leave_balance_query(
