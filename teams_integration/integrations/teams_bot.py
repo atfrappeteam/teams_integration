@@ -1345,7 +1345,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				conversation_id=conversation_id,
 				settings=settings,
 			)
-		if value.get("attendance_regularization") or value.get("doctype") == "Attendance Regularization":
+		if (value.get("attendance_regularization") or value.get("doctype") == "Attendance Regularization") and value.get("action") != "open_pending_approval":
 			return _handle_card_action(
 				activity=activity,
 				value=value,
@@ -1355,7 +1355,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 				settings=settings,
 				doctype="Attendance Regularization",
 			)
-		if value.get("expense_claim") or value.get("doctype") == "Expense Claim":
+		if (value.get("expense_claim") or value.get("doctype") == "Expense Claim") and value.get("action") != "open_pending_approval":
 			return _handle_card_action(
 				activity=activity,
 				value=value,
