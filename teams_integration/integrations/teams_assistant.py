@@ -2291,6 +2291,7 @@ def _send_pending_approvals(resolved_email: str, service_url: str, conversation_
 		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
 		"type": "AdaptiveCard",
 		"version": "1.5",
+		"msteams": {"width": "Full"},
 		"body": [
 			{
 				"type": "TextBlock",
@@ -2305,7 +2306,7 @@ def _send_pending_approvals(resolved_email: str, service_url: str, conversation_
 				"firstRowAsHeader": True,
 				"showGridLines": True,
 				"gridStyle": "accent",
-				"columns": [{"width": 1}, {"width": 2}, {"width": 3}, {"width": 1}],
+				"columns": [{"width": 2}, {"width": 2}, {"width": 4}, {"width": 2}],
 				"rows": table_rows,
 			},
 		],

@@ -1378,6 +1378,7 @@ def _handle_bot_activity(activity: dict[str, Any], settings) -> dict[str, Any]:
 
 	if isinstance(value, dict) and value.get("action") in (
 		"quick_query",
+		"open_pending_approval",
 		"submit_leave_request",
 		"submit_attendance_regularization",
 		"submit_expense_claim",
