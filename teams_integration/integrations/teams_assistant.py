@@ -2792,6 +2792,19 @@ def _get_authorized_employee_ids(resolved_email: str) -> list[str] | None:
 	return _get_subordinate_employee_ids(root_ids)
 
 
+def _get_summary_team_ids(resolved_email: str) -> list[str] | None:
+	"""Return active subordinate employee IDs for a manager, matching send_daily_management_summary."""
+	manager = _get_employee_for_user(resolved_email)
+	if not manager:
+		return None
+	subordinate_ids = [
+		emp_id for emp_id in _get_subordinate_employee_ids([manager["name"]]) if emp_id != manager["name"]
+	]
+	if not subordinate_ids:
+		return []
+	return frappe.get_all("Employee", filters={"name": ["in", subordinate_ids], "status": "Active"}, pluck="name")
+
+
 def _send_attendance_on_leave_list(
 	resolved_email: str,
 	target_date: str,
@@ -2799,40 +2812,29 @@ def _send_attendance_on_leave_list(
 	conversation_id: str,
 	settings,
 ) -> None:
-	"""Show employees marked On Leave in Attendance for target_date within authorized hierarchy."""
-	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	"""Show employees On Leave for target_date matching the daily summary count."""
+	team_ids = _get_summary_team_ids(resolved_email)
 	date_label = format_date(target_date)
-
-	filters: dict[str, Any] = {
-		"attendance_date": target_date,
-		"status": "On Leave",
-		"docstatus": ["<", 2],
-	}
-	if authorized_ids is not None:
-		if not authorized_ids:
-			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
-			return
-		filters["employee"] = ["in", authorized_ids]
-
-	rows = frappe.get_all(
-		"Attendance",
-		filters=filters,
-		fields=["employee_name", "leave_type"],
-		order_by="employee_name asc",
-		limit=50,
-	)
-	if not rows:
-		send_bot_text_reply(service_url, conversation_id, f"No employees are marked **On Leave** in Attendance on {date_label}.", settings)
+	if not team_ids:
+		send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
 		return
 
-	lines = "\n".join(
-		f"• **{r.employee_name}**" + (f" ({r.leave_type})" if r.get("leave_type") else "")
-		for r in rows
+	on_leave_ids = _get_team_on_leave_ids(team_ids, target_date)
+	if not on_leave_ids:
+		send_bot_text_reply(service_url, conversation_id, f"No employees are **On Leave** on {date_label}.", settings)
+		return
+
+	names = frappe.get_all(
+		"Employee",
+		filters={"name": ["in", list(on_leave_ids)], "status": "Active"},
+		pluck="employee_name",
+		order_by="employee_name asc",
 	)
+	lines = "\n".join(f"• **{n}**" for n in names)
 	send_bot_text_reply(
 		service_url,
 		conversation_id,
-		f"**On Leave ({date_label} — {len(rows)}):**\n{lines}",
+		f"**On Leave ({date_label} — {len(names)}):**\n{lines}",
 		settings,
 	)
 
@@ -2844,24 +2846,14 @@ def _send_summary_present_list(
 	conversation_id: str,
 	settings,
 ) -> None:
-	"""Show employees with Employee Checkin or WFH Attendance on target_date."""
-	authorized_ids = _get_authorized_employee_ids(resolved_email)
+	"""Show employees Present on target_date matching the daily summary count."""
+	team_ids = _get_summary_team_ids(resolved_email)
 	date_label = format_date(target_date)
-	day_start = f"{target_date} 00:00:00"
-	day_end = f"{target_date} 23:59:59"
+	if not team_ids:
+		send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
+		return
 
-	checkin_filters: dict[str, Any] = {"time": ["between", [day_start, day_end]]}
-	wfh_filters: dict[str, Any] = {"attendance_date": target_date, "status": "Work From Home", "docstatus": 1}
-	if authorized_ids is not None:
-		if not authorized_ids:
-			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
-			return
-		checkin_filters["employee"] = ["in", authorized_ids]
-		wfh_filters["employee"] = ["in", authorized_ids]
-
-	present_ids = set(frappe.get_all("Employee Checkin", filters=checkin_filters, distinct=True, pluck="employee"))
-	present_ids |= set(frappe.get_all("Attendance", filters=wfh_filters, distinct=True, pluck="employee"))
-
+	present_ids = _get_team_present_ids(team_ids, target_date)
 	if not present_ids:
 		send_bot_text_reply(service_url, conversation_id, f"No employees marked **Present** on {date_label}.", settings)
 		return
@@ -2883,65 +2875,28 @@ def _send_summary_absent_list(
 	conversation_id: str,
 	settings,
 ) -> None:
-	"""Show team members with no Employee Checkin, WFH, or Approved Leave on target_date."""
-	authorized_ids = _get_authorized_employee_ids(resolved_email)
-	caller = _get_employee_for_user(resolved_email)
+	"""Show team members Absent on target_date matching the daily summary count."""
+	team_ids = _get_summary_team_ids(resolved_email)
 	date_label = format_date(target_date)
-	day_start = f"{target_date} 00:00:00"
-	day_end = f"{target_date} 23:59:59"
-
-	emp_filters: dict[str, Any] = {"status": "Active"}
-	if authorized_ids is not None:
-		team_ids = [eid for eid in authorized_ids if not caller or eid != caller["name"]]
-		if not team_ids:
-			send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
-			return
-		emp_filters["name"] = ["in", team_ids]
-
-	all_team = frappe.get_all("Employee", filters=emp_filters, fields=["name", "employee_name"], order_by="employee_name asc")
-	team_ids = [e["name"] for e in all_team]
 	if not team_ids:
-		send_bot_text_reply(service_url, conversation_id, "No team members found.", settings)
+		send_bot_text_reply(service_url, conversation_id, "No team members found under your hierarchy.", settings)
 		return
 
-	present_ids = set(
-		frappe.get_all(
-			"Employee Checkin",
-			filters={"employee": ["in", team_ids], "time": ["between", [day_start, day_end]]},
-			distinct=True,
-			pluck="employee",
-		)
-	)
-	present_ids |= set(
-		frappe.get_all(
-			"Attendance",
-			filters={"employee": ["in", team_ids], "attendance_date": target_date, "status": "Work From Home", "docstatus": 1},
-			distinct=True,
-			pluck="employee",
-		)
-	)
-	on_leave_ids = set(
-		frappe.get_all(
-			"Leave Application",
-			filters={
-				"employee": ["in", team_ids],
-				"status": "Approved",
-				"docstatus": 1,
-				"from_date": ["<=", target_date],
-				"to_date": [">=", target_date],
-			},
-			distinct=True,
-			pluck="employee",
-		)
-	)
-
-	absent_members = [e for e in all_team if e["name"] not in present_ids and e["name"] not in on_leave_ids]
-	if not absent_members:
+	present_ids = _get_team_present_ids(team_ids, target_date)
+	on_leave_ids = _get_team_on_leave_ids(team_ids, target_date)
+	absent_ids = [eid for eid in team_ids if eid not in present_ids and eid not in on_leave_ids]
+	if not absent_ids:
 		send_bot_text_reply(service_url, conversation_id, f"No employees are **Absent** on {date_label}.", settings)
 		return
 
-	lines = "\n".join(f"• **{e['employee_name']}**" for e in absent_members)
-	send_bot_text_reply(service_url, conversation_id, f"**Absent ({date_label} — {len(absent_members)}):**\n{lines}", settings)
+	names = frappe.get_all(
+		"Employee",
+		filters={"name": ["in", absent_ids], "status": "Active"},
+		pluck="employee_name",
+		order_by="employee_name asc",
+	)
+	lines = "\n".join(f"• **{n}**" for n in names)
+	send_bot_text_reply(service_url, conversation_id, f"**Absent ({date_label} — {len(names)}):**\n{lines}", settings)
 
 
 def _send_who_is_on_leave(
