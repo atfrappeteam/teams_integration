@@ -5440,3 +5440,119 @@ def send_daily_work_anniversary_wishes() -> None:
 				title=f"Teams Daily Work Anniversary Error ({emp_email})",
 				message=frappe.get_traceback(),
 			)
+
+
+def send_new_year_wishes() -> None:
+	"""Cron: 0 0 1 1 * — send a New Year Adaptive Card to all active employees at midnight on Jan 1."""
+	try:
+		settings = frappe.get_single("Teams Integration Settings")
+	except Exception:
+		return
+
+	if not cint(settings.enabled) or settings.integration_mode != "Direct Microsoft Teams Bot":
+		return
+
+	today = getdate(nowdate())
+	if today.month != 1 or today.day != 1:
+		return
+
+	from teams_integration.integrations.teams_bot import send_bot_adaptive_card
+
+	base_url = (settings.erpnext_base_url or get_url()).rstrip("/")
+	new_year_img_url = f"{base_url}/assets/teams_integration/images/new-year-banner.jpg"
+	logo_url = f"{base_url}/assets/teams_integration/images/teams-integration-logo.png"
+	year = today.year
+
+	employees = frappe.get_all(
+		"Employee",
+		filters={"status": "Active"},
+		fields=["name", "employee_name", "first_name", "user_id", "company_email"],
+	)
+	sent_emails: set[str] = set()
+	for emp in employees:
+		emp_email = (emp.get("user_id") or emp.get("company_email") or "").strip().lower()
+		if not emp_email or emp_email in sent_emails:
+			continue
+		sent_emails.add(emp_email)
+
+		first_name = (emp.get("first_name") or emp.get("employee_name") or "there").split()[0]
+		card = {
+			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+			"type": "AdaptiveCard",
+			"version": "1.5",
+			"msteams": {"width": "Full"},
+			"body": [
+				{
+					"type": "Image",
+					"url": new_year_img_url,
+					"size": "Stretch",
+					"altText": f"Happy New Year {year}!",
+				},
+				{
+					"type": "Container",
+					"style": "accent",
+					"bleed": True,
+					"items": [
+						{
+							"type": "ColumnSet",
+							"columns": [
+								{
+									"type": "Column",
+									"width": "auto",
+									"verticalContentAlignment": "Center",
+									"items": [
+										{
+											"type": "Image",
+											"url": logo_url,
+											"size": "Small",
+											"style": "Person",
+											"altText": "Team Integration",
+										}
+									],
+								},
+								{
+									"type": "Column",
+									"width": "stretch",
+									"verticalContentAlignment": "Center",
+									"items": [
+										{
+											"type": "TextBlock",
+											"text": f"🎉 Happy New Year {year}, {first_name}!",
+											"weight": "Bolder",
+											"size": "Large",
+											"color": "Accent",
+											"wrap": True,
+										},
+										{
+											"type": "TextBlock",
+											"text": "From Assimilate Technologies — Wishing you a joyful, healthy, and successful year ahead!",
+											"isSubtle": True,
+											"spacing": "None",
+											"wrap": True,
+										},
+									],
+								},
+							],
+						}
+					],
+				},
+				{
+					"type": "TextBlock",
+					"text": f"Thank you for being a valued part of our team. May {year} bring new milestones, great teamwork, and continued success!",
+					"wrap": True,
+					"spacing": "Medium",
+				},
+			],
+		}
+		try:
+			send_bot_adaptive_card(
+				emp_email,
+				card,
+				settings,
+				summary_text=f"🎉 Happy New Year {year}, {first_name}!",
+			)
+		except Exception:
+			frappe.log_error(
+				title=f"Teams New Year Wishes Error ({emp_email})",
+				message=frappe.get_traceback(),
+			)

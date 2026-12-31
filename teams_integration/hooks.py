@@ -61,5 +61,8 @@ scheduler_events = {
 		"30 10 * * *": [
 			"teams_integration.integrations.teams_assistant.send_daily_management_summary",
 		],
+		"0 0 1 1 *": [
+			"teams_integration.integrations.teams_assistant.send_new_year_wishes",
+		],
 	},
 }
