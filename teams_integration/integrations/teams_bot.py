@@ -740,13 +740,7 @@ def build_leave_resolved_card(doc, settings) -> dict[str, Any]:
 			("Total Days", str(flt(doc.total_leave_days))),
 		],
 		facts=facts,
-		actions=[
-			{
-				"type": "Action.OpenUrl",
-				"title": "Open in ERPNext",
-				"url": f"{base_url}/app/leave-application/{doc.name}",
-			}
-		],
+		actions=[],
 		print_document=("Leave Application", doc.name),
 	)
 
@@ -1026,13 +1020,7 @@ def build_expense_claim_resolved_card(doc, settings) -> dict[str, Any]:
 		],
 		facts=facts,
 		extra_body=expense_table,
-		actions=[
-			{
-				"type": "Action.OpenUrl",
-				"title": "Open in ERPNext",
-				"url": f"{base_url}/app/expense-claim/{doc.name}",
-			}
-		],
+		actions=[],
 		version="1.5" if expense_table else "1.4",
 		print_document=("Expense Claim", doc.name),
 	)
@@ -1167,13 +1155,7 @@ def build_attendance_regularization_resolved_card(doc, settings) -> dict[str, An
 			("Attendance Status", doc.attendance_status or "-"),
 		],
 		facts=facts,
-		actions=[
-			{
-				"type": "Action.OpenUrl",
-				"title": "Open in ERPNext",
-				"url": f"{base_url}/app/attendance-regularization/{doc.name}",
-			}
-		],
+		actions=[],
 		print_document=("Attendance Regularization", doc.name),
 	)
 
